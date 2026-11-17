@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Live probe on Ethereum mainnet: does the reference form inside a real transaction?
+
+    python3 script/live_probe.py deploy            # PropAmmReference over the nine venues + LiveProbe
+    python3 script/live_probe.py run --n 20        # n probe transactions, alternating Titan and the public mempool
+    python3 script/live_probe.py summary           # what the probes recorded
+
+A propAMM's price exists only in the block it was written for, and makers' updates land only for contracts a
+transaction touches, through builders that support them. Each probe transaction quotes every venue and reads the
+reference, the way a rebalance would, and emits `Probed(blockNumber, freshMask, formed, mid, venuesUsed, timestamp)`.
+Half the probes go to Titan's builder RPC as private transactions, half to the public mempool, so the result says
+how often the reference forms for a transaction sent each way.
+
+Signing uses the project's Foundry keystore (account `uhi11-hookathon`, password file
+`~/.config/uhi11-hookathon/keystore.pass`); this script never reads or prints the key. Results are appended to
+`script/live/probes.jsonl`.
+"""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import time
+
+import requests
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+LIVE = ROOT / "script" / "live"
+DEPLOYMENT = LIVE / "deployment.json"
+PROBES = LIVE / "probes.jsonl"
+ACCOUNT = ["--account", "uhi11-hookathon", "--password-file",
+           str(pathlib.Path.home() / ".config" / "uhi11-hookathon" / "keystore.pass")]
+import os
+
+PUBLIC_RPC = os.environ.get("LIVE_PUBLIC_RPC", "https://ethereum-rpc.publicnode.com")
+TITAN_RPC = os.environ.get("LIVE_TITAN_RPC", "https://rpc.titanbuilder.xyz")
+LIVE = pathlib.Path(os.environ.get("LIVE_DIR", str(LIVE)))
+DEPLOYMENT = LIVE / "deployment.json"
+PROBES = LIVE / "probes.jsonl"
+WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+VENUES = {
+    "Stelaxis": "0x77047Af6CD8f7f84d96A020a2833d24916b75FDE",
+    "Goliath": "0x4367985A63063fc970b009c6E599e9225181f551",
+    "Bebop": "0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a",
+    "TaurusFi": "0x20861433D9119B866EEB398cb1ad46652A3cF953",
+    "ElZorro": "0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3",
+    "Metric": "0x99Ab7c1C5eab47801F7937075998527a550fbA8a",
+    "Kipseli": "0x71e790dd841c8a9061487cb3e78c288e75ce0b3d",
+    "Fermi": "0x5979458912f80b96d30d4220af8e2e4925a33320",
+    "Tempest": "0x00000003f1ec2379e79F58E12EC6C4F51Ee92149",
+}
+PROBED = "Probed(uint256,uint256,bool,uint256,uint256,uint256)"
+
+
+def sh(args):
+    out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"command failed: {' '.join(a for a in args if 'pass' not in a)}\n{out.stderr[-2000:]}")
+    return out.stdout.strip()
+
+
+def rpc(url, method, params):
+    r = requests.post(url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=30).json()
+    if "error" in r:
+        raise RuntimeError(f"{method} on {url}: {r['error']}")
+    return r["result"]
+
+
+def create(contract, *args):
+    out = sh(["forge", "create", contract, "--rpc-url", PUBLIC_RPC, "--broadcast", *ACCOUNT,
+              *(["--constructor-args", *args] if args else [])])
+    return next(l.split()[-1] for l in out.splitlines() if l.startswith("Deployed to"))
+
+
+def deploy(_):
+    LIVE.mkdir(parents=True, exist_ok=True)
+    venues = "[" + ",".join(VENUES.values()) + "]"
+    ref = create("src/PropAmmReference.sol:PropAmmReference", WETH, USDC, str(10**18), venues, "(50,3,350000)")
+    probe = create("src/probe/LiveProbe.sol:LiveProbe", ref)
+    DEPLOYMENT.write_text(json.dumps({"PropAmmReference": ref, "LiveProbe": probe,
+                                      "venues": list(VENUES)}, indent=2))
+    print(json.dumps(json.loads(DEPLOYMENT.read_text()), indent=2))
+
+
+def receipt(tx, timeout=180):
+    end = time.time() + timeout
+    while time.time() < end:
+        r = rpc(PUBLIC_RPC, "eth_getTransactionReceipt", [tx])
+        if r:
+            return r
+        time.sleep(4)
+    return None
+
+
+def run(args):
+    d = json.loads(DEPLOYMENT.read_text())
+    topic = sh(["cast", "keccak", PROBED])
+    names = d["venues"]
+    for k in range(args.n):
+        route = "titan" if k % 2 == 0 else "public"
+        raw = sh(["cast", "mktx", d["LiveProbe"], "probe()", "--rpc-url", PUBLIC_RPC, *ACCOUNT,
+                  "--gas-limit", "4000000", "--priority-gas-price", args.tip])
+        try:
+            tx = rpc(TITAN_RPC if route == "titan" else PUBLIC_RPC, "eth_sendRawTransaction", [raw])
+        except RuntimeError as e:
+            print(f"probe {k} ({route}) not sent: {e}", file=sys.stderr)
+            continue
+        r = receipt(tx)
+        row = {"k": k, "route": route, "tx": tx, "status": None}
+        if r:
+            blk = rpc(PUBLIC_RPC, "eth_getBlockByNumber", [r["blockNumber"], False])
+            row.update(status=int(r["status"], 16), block=int(r["blockNumber"], 16),
+                       tx_index=int(r["transactionIndex"], 16), gas_used=int(r["gasUsed"], 16),
+                       builder_extra=bytes.fromhex(blk["extraData"][2:]).decode("utf-8", "replace"),
+                       fee_recipient=blk["miner"])
+            for lg in r["logs"]:
+                if lg["topics"][0] == topic:
+                    w = [int(lg["data"][2 + 64 * i: 2 + 64 * (i + 1)], 16) for i in range(5)]
+                    row.update(fresh=[names[i] for i in range(len(names)) if w[0] >> i & 1],
+                               formed=bool(w[1]), mid=w[2] / 1e18 * 1e12, venues_used=w[3])
+        else:
+            row["status"] = "not mined within 180 s"
+        with open(PROBES, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(json.dumps(row))
+        time.sleep(args.gap)
+
+
+def summary(_):
+    rows = [json.loads(l) for l in open(PROBES)]
+    for route in ("titan", "public"):
+        rs = [r for r in rows if r["route"] == route and r.get("status") == 1]
+        if not rs:
+            continue
+        formed = sum(r.get("formed", False) for r in rs)
+        fresh = {}
+        for r in rs:
+            for v in r.get("fresh", []):
+                fresh[v] = fresh.get(v, 0) + 1
+        print(f"{route}: {len(rs)} mined, reference formed in {formed}; fresh venues: {fresh}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(required=True)
+    sub.add_parser("deploy").set_defaults(f=deploy)
+    p = sub.add_parser("run")
+    p.add_argument("--n", type=int, default=20)
+    p.add_argument("--tip", default="0.1gwei", help="priority fee per gas")
+    p.add_argument("--gap", type=int, default=24, help="seconds between probes")
+    p.set_defaults(f=run)
+    sub.add_parser("summary").set_defaults(f=summary)
+    a = ap.parse_args()
+    a.f(a)
