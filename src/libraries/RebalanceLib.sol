@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -233,6 +234,8 @@ library RebalanceLib {
     }
 
     /// @notice The principal of `liquidity` in `[lower, upper]` at `sqrtPriceX96`, rounded down.
+    /// @dev The pool's own arithmetic, which holds for any range and price a pool can have. The
+    /// product of two sqrt prices does not fit 256 bits once their ticks add up to 887,272.
     function amountsForLiquidity(uint160 sqrtPriceX96, int24 lower, int24 upper, uint128 liquidity)
         external
         pure
@@ -241,13 +244,12 @@ library RebalanceLib {
         uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
         uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
         if (sqrtPriceX96 <= sqrtLower) {
-            amount0 = FullMath.mulDiv(uint256(liquidity) << 96, sqrtUpper - sqrtLower, uint256(sqrtUpper) * sqrtLower);
+            amount0 = SqrtPriceMath.getAmount0Delta(sqrtLower, sqrtUpper, liquidity, false);
         } else if (sqrtPriceX96 < sqrtUpper) {
-            amount0 =
-                FullMath.mulDiv(uint256(liquidity) << 96, sqrtUpper - sqrtPriceX96, uint256(sqrtUpper) * sqrtPriceX96);
-            amount1 = FullMath.mulDiv(liquidity, sqrtPriceX96 - sqrtLower, 1 << 96);
+            amount0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liquidity, false);
+            amount1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liquidity, false);
         } else {
-            amount1 = FullMath.mulDiv(liquidity, sqrtUpper - sqrtLower, 1 << 96);
+            amount1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtUpper, liquidity, false);
         }
     }
 

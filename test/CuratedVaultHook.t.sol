@@ -555,6 +555,53 @@ contract CuratedVaultHookTest is VaultSetup {
         _rebalanceExpecting(intent, ICuratedVault.Refusal.InvalidRange);
     }
 
+    /// @dev A range hundreds of thousands of ticks wide, up to the highest prices a pool can
+    /// hold. The vault keeps counting what it has, the curator can leave the range, depositors exit.
+    function test_caps_veryWideRangeKeepsTheAccountsAndTheNextRebalance() public {
+        _seed(alice);
+        (uint256 before0, uint256 before1) = hook.totalAssets();
+        int24 centre = _refTick(MID);
+        ICuratedVault.RebalanceIntent memory wide = _intent(centre, 501_270);
+        // The upper tick and the pool's tick add up to more than the largest tick.
+        assertGt(wide.tickUpper + centre, TickMath.MAX_TICK);
+        hook.rebalance(wide, _sign(wide));
+
+        (uint256 total0, uint256 total1) = hook.totalAssets();
+        assertApproxEqRel(total0, before0, 1e12);
+        assertApproxEqRel(total1, before1, 1e12);
+
+        vm.roll(block.number + 1);
+        ICuratedVault.RebalanceIntent memory narrow = _intent(centre, 300);
+        (bool executed,) = hook.tryRebalance(narrow, _sign(narrow));
+        assertTrue(executed);
+        assertEq(hook.tickLower(), centre - 300);
+
+        uint256 held = hook.balanceOf(alice);
+        vm.prank(alice);
+        hook.withdraw(held, 0, 0, alice);
+    }
+
+    /// @dev The same from the widest range there is, with the pool's price traded far up it.
+    function test_caps_fullRangeAtAHighPriceKeepsTheAccounts() public {
+        _seed(alice);
+        int24 centre = _refTick(MID);
+        ICuratedVault.RebalanceIntent memory full = _intent(centre, 0);
+        full.boundMode = ICuratedVault.BoundMode.Inside;
+        (full.tickLower, full.tickUpper) = (TickMath.minUsableTick(SPACING), TickMath.maxUsableTick(SPACING));
+        hook.rebalance(full, _sign(full));
+
+        _movePool(centre + 300_000);
+        (uint256 total0, uint256 total1) = hook.totalAssets();
+        assertGt(total0 + total1, 0);
+
+        // The pool is far from the reference: a refusal, not a failure.
+        vm.roll(block.number + 1);
+        ICuratedVault.RebalanceIntent memory narrow = _intent(centre, 300);
+        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(narrow, _sign(narrow));
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
+    }
+
     function test_caps_rebalancesPerBlock() public {
         _seed(alice);
         ICuratedVault.RebalanceIntent memory first = _intent(_refTick(MID), 300);

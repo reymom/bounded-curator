@@ -4,7 +4,9 @@ pragma solidity ^0.8.26;
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
+import {RebalanceLib} from "../src/libraries/RebalanceLib.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 
@@ -172,5 +174,27 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
         assertApproxEqRel(after0, before0, 1e15);
         assertApproxEqRel(after1, before1, 1e15);
         assertEq(hook.totalSupply(), supply);
+    }
+
+    /// @dev The principal of a position is computed for every range, price and liquidity a pool
+    /// can hold, and buys back no more than the liquidity it came from.
+    function testFuzz_amountsForLiquidityHoldsForAnyRange(
+        int24 lower,
+        int24 upper,
+        uint160 sqrtPriceX96,
+        uint128 liquidity
+    ) public pure {
+        lower = int24(bound(lower, TickMath.MIN_TICK, TickMath.MAX_TICK - 1));
+        upper = int24(bound(upper, lower + 1, TickMath.MAX_TICK));
+        sqrtPriceX96 = uint160(bound(sqrtPriceX96, TickMath.MIN_SQRT_PRICE, TickMath.MAX_SQRT_PRICE - 1));
+        liquidity = uint128(bound(liquidity, 0, uint128(type(int128).max)));
+
+        (uint256 amount0, uint256 amount1) = RebalanceLib.amountsForLiquidity(sqrtPriceX96, lower, upper, liquidity);
+
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        if (sqrtPriceX96 <= sqrtLower) assertEq(amount1, 0);
+        if (sqrtPriceX96 >= sqrtUpper) assertEq(amount0, 0);
+        assertLe(RebalanceLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1), liquidity);
     }
 }
