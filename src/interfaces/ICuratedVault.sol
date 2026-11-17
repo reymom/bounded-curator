@@ -40,26 +40,35 @@ interface ICuratedVault {
     }
 
     /// @notice Why a validly signed intent did not execute.
+    /// @dev The reasons before `NoReference` are found before the reference is read. They say
+    /// nothing about the block, and an intent refused for one of them reverts and leaves no record.
     enum Refusal {
         None,
         Expired,
         InvalidRange,
         RangeTooNarrow,
         RateLimited,
+        SwapExceedsInventory,
         NoReference,
         RangeOffReference,
         PoolOffReference,
-        SwapExceedsInventory,
         NoSwapQuote,
         QuoteOffReference,
         SwapBelowFloor,
-        SwapFailed
+        SwapFailed,
+        PoolPriceMoved
     }
 
     /// @notice What the checks of an intent found. Zero where they stopped before reading it.
     /// @param rangeDeviationBps `Centre` mode: distance of the range's centre from the reference.
     /// `Inside` mode: the smaller of the reference's distances to the two ends of the range.
-    /// @param poolSqrtPriceX96 The pool's price the checks ran at.
+    /// @param poolDeviationBps Distance of the pool's price from the reference, read after the
+    /// reference's venues were called.
+    /// @param swapVenue The venue that quoted the swap's size best.
+    /// @param swapNextVenues The second and third best, tried in turn when the one before does not
+    /// fill. Zero where there is none, or where its floor would sit too far below the reference mid.
+    /// @param swapNextQuotes What those quoted.
+    /// @param swapNextFloors The least each must deliver: its own quote less the accepted shortfall.
     /// @param swapQuote Best exact-size quote among the venues behind the reference.
     /// @param swapFloor Least the swap must deliver: the quote less the accepted shortfall.
     struct Check {
@@ -71,8 +80,10 @@ interface ICuratedVault {
         int24 rangeCentre;
         uint256 rangeDeviationBps;
         uint256 poolDeviationBps;
-        uint160 poolSqrtPriceX96;
         address swapVenue;
+        address[2] swapNextVenues;
+        uint256[2] swapNextQuotes;
+        uint256[2] swapNextFloors;
         uint256 swapQuote;
         uint256 swapFloor;
     }
@@ -81,6 +92,10 @@ interface ICuratedVault {
     error SwapShortfall(uint256 received, uint256 floor);
     /// @notice A venue swap took more of the sold token than was sent to it.
     error SwapOverspent();
-    /// @notice The pool's price changed between the checks and the placing of the new range.
+    /// @notice A venue swap left the pool's price further from the reference than the deployment allows.
     error PoolPriceMoved();
+    /// @notice The self-call that runs one venue swap, so that a failed one is undone on its own.
+    function swapAttempt(address venue, bool zeroForOne, uint256 amountIn, uint256 floor, uint160 refSqrtPriceX96)
+        external
+        returns (uint256 received);
 }

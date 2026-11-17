@@ -482,9 +482,18 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
 
     /// @notice The body of a rebalance that swaps, as a call this contract makes to itself so that a
     /// failed swap undoes the removal of liquidity and can be recorded as a refusal.
-    function executeIntent(RebalanceIntent calldata intent, Check calldata result) external {
+    function executeIntent(RebalanceIntent calldata intent, bytes memory result) external {
         if (msg.sender != address(this)) revert OnlySelf();
-        _move(intent, result);
+        _move(intent, abi.decode(result, (Check)));
+    }
+
+    /// @inheritdoc ICuratedVault
+    function swapAttempt(address venue, bool zeroForOne, uint256 amountIn, uint256 floor, uint160 refSqrtPriceX96)
+        external
+        returns (uint256)
+    {
+        if (msg.sender != address(this)) revert OnlySelf();
+        return RebalanceLib.swap(venue, zeroForOne, amountIn, floor, refSqrtPriceX96, _limits());
     }
 
     /// @dev Signature and nonce first (revert), then the rate limit, then the library's checks.
@@ -498,15 +507,21 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
             result.refusal = Refusal.RateLimited;
         } else {
             RebalanceLib.PoolState memory pool;
-            (pool.sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-            (pool.available0, pool.available1) = _totalAssets(pool.sqrtPriceX96);
+            (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
+            (pool.available0, pool.available1) = _totalAssets(sqrtPriceX96);
             result = RebalanceLib.check(intent, _limits(), pool);
         }
         result.intentHash = intentHash;
+        // Found before the reference was read: nothing about this block to record.
+        if (result.refusal != Refusal.None && result.refusal < Refusal.NoReference) {
+            revert RebalanceRefused(result.refusal);
+        }
     }
 
     function _limits() internal view returns (RebalanceLib.Limits memory) {
         return RebalanceLib.Limits({
+            manager: poolManager,
+            poolId: poolId,
             priceReference: priceReference,
             baseIsCurrency0: baseIsCurrency0,
             token0: Currency.unwrap(currency0),
@@ -530,16 +545,19 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
             _move(intent, result);
             return;
         }
-        try this.executeIntent(intent, result) {}
+        try this.executeIntent(intent, abi.encode(result)) {}
         catch (bytes memory reason) {
-            result.refusal = bytes4(reason) == SwapShortfall.selector ? Refusal.SwapBelowFloor : Refusal.SwapFailed;
+            bytes4 selector = bytes4(reason);
+            result.refusal = selector == SwapShortfall.selector
+                ? Refusal.SwapBelowFloor
+                : selector == PoolPriceMoved.selector ? Refusal.PoolPriceMoved : Refusal.SwapFailed;
         }
     }
 
     /// @dev Removes the whole position, swaps if the intent says so, and puts as much of the two
     /// balances as the pool's current price allows into the new range. What does not fit stays idle.
     /// The venue is called between the two unlocks, with the vault's tokens in the vault and no
-    /// balance open at the PoolManager. Reverts when the pool's price is not the one the checks saw.
+    /// balance open at the PoolManager.
     function _move(RebalanceIntent calldata intent, Check memory result) internal {
         ++nonce;
         if (_lastRebalanceBlock == block.number) {
@@ -551,29 +569,12 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
 
         poolManager.unlock(abi.encode(Action.Remove, ""));
 
-        if (intent.swapAmountIn != 0) {
-            (Currency sold, Currency bought) = intent.swapZeroForOne ? (currency0, currency1) : (currency1, currency0);
-            uint256 received = RebalanceLib.swap(
-                result.swapVenue, Currency.unwrap(sold), Currency.unwrap(bought), intent.swapAmountIn, result.swapFloor
-            );
-            emit InventorySwapped(
-                result.intentHash,
-                result.swapVenue,
-                intent.swapZeroForOne,
-                intent.swapAmountIn,
-                received,
-                result.swapQuote,
-                result.swapFloor
-            );
-        }
+        if (intent.swapAmountIn != 0) RebalanceLib.swapAny(intent, result);
 
         tickLower = intent.tickLower;
         tickUpper = intent.tickUpper;
         (uint160 sqrtPriceX96, uint128 liquidity) =
             abi.decode(poolManager.unlock(abi.encode(Action.Add, "")), (uint160, uint128));
-        // The reference's venues were called after the pool's price was read, and the swap's venue
-        // while the pool held none of the vault's liquidity, when its price moves for nothing.
-        if (sqrtPriceX96 != result.poolSqrtPriceX96) revert PoolPriceMoved();
 
         emit Rebalanced(result.intentHash, result.refMid, result.rangeCentre, result.venuesUsed);
         emit RebalanceDetail(

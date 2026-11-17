@@ -319,7 +319,7 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
     }
 
     /// @dev b) The curator signs for a fill 1% under the makers' quote. The deployment allows 10 bps,
-    /// so a fill 20 bps under is refused, and one 8 bps under executes.
+    /// so a fill 20 bps under is not taken, and one 8 bps under is.
     function test_fork_swap_curatorToleranceIsClampedByTheCeiling() public {
         _applyOverrides(fixture);
         _deposit();
@@ -327,11 +327,15 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         ICuratedVault.RebalanceIntent memory intent = _swapIntent();
         intent.maxShortfallBps = 100;
         bytes memory signature = _sign(intent);
+        uint256 snapshot = vm.snapshotState();
 
+        // 20 bps under: the venue's fill is undone and a real venue fills instead.
         venue.setDeliverBps(9_980);
-        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, signature);
-        assertFalse(executed);
-        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.SwapBelowFloor));
+        (bool executed,) = hook.tryRebalance(intent, signature);
+        assertTrue(executed);
+        assertEq(IERC20(WETH).balanceOf(address(venue)), 1_000 ether);
+        assertEq(IERC20(USDC).balanceOf(address(venue)), 1_000_000e6);
+        vm.revertToState(snapshot);
 
         venue.setDeliverBps(9_992);
         uint256 quote = venue.quote(WETH, USDC, 5 ether);
@@ -349,9 +353,10 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         assertTrue(executed);
     }
 
-    /// @dev c) A venue quotes best, reports a full fill and delivers half a percent less. The
-    /// rebalance is refused and the position is where it was. Without that venue the others fill.
-    function test_fork_swap_underDeliveringVenueIsRefused() public {
+    /// @dev c) A venue quotes best, reports a full fill and delivers half a percent less. Its fill
+    /// is undone, it keeps none of the vault's tokens, and the next best venue, a real one, fills
+    /// at its own quote in the same transaction.
+    function test_fork_swap_underDeliveringVenueIsPassedOver() public {
         _applyOverrides(fixture);
         _deposit();
         MockVenue venue = _addMockVenue();
@@ -359,37 +364,24 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         ICuratedVault.RebalanceIntent memory intent = _swapIntent();
         bytes memory signature = _sign(intent);
         (uint256 usdcBefore, uint256 wethBefore) = hook.totalAssets();
-        uint128 liquidityBefore = hook.positionLiquidity();
-        int24 lowerBefore = hook.tickLower();
 
-        vm.expectRevert(
-            abi.encodeWithSelector(CuratedVaultHook.RebalanceRefused.selector, ICuratedVault.Refusal.SwapBelowFloor)
-        );
-        hook.rebalance(intent, signature);
-
-        // The mid now has six venues behind it.
+        // The mid has six venues behind it, and the mock quotes the size best.
         uint256 snapshot = vm.snapshotState();
         (, IPriceReference.Reading memory reading) = reference5.tryRead();
+        (, address best) = reference5.bestQuote(WETH, USDC, 5 ether);
         vm.revertToState(snapshot);
         assertEq(reading.venuesUsed, 6);
+        assertEq(best, address(venue));
 
-        vm.expectEmit(true, false, false, true, address(hook));
-        emit Refused(hook.hashIntent(intent), ICuratedVault.Refusal.SwapBelowFloor, reading.mid);
-        (bool executed,) = hook.tryRebalance(intent, signature);
-        assertFalse(executed);
+        hook.rebalance(intent, signature);
 
-        (uint256 usdcAfter, uint256 wethAfter) = hook.totalAssets();
-        assertEq(usdcAfter, usdcBefore);
-        assertEq(wethAfter, wethBefore);
-        assertEq(hook.positionLiquidity(), liquidityBefore);
-        assertEq(hook.tickLower(), lowerBefore);
-        assertEq(hook.nonce(), 0);
         assertEq(IERC20(WETH).balanceOf(address(venue)), 1_000 ether, "the venue kept the vault's WETH");
-
-        // The venue stops quoting; the same intent fills at a real one.
-        venue.setMode(MockVenue.Mode.Revert);
-        (executed,) = hook.tryRebalance(intent, signature);
-        assertTrue(executed);
+        assertEq(IERC20(USDC).balanceOf(address(venue)), 1_000_000e6);
+        (uint256 usdcAfter, uint256 wethAfter) = hook.totalAssets();
+        assertApproxEqAbs(wethAfter, wethBefore - 5 ether, 2);
+        uint256 atMid = uint256(5 ether) * FIXTURE_MID / 1e18;
+        assertGe(usdcAfter - usdcBefore, atMid * 9_970 / 10_000);
+        assertEq(hook.nonce(), 1);
     }
 
     //------------------------------------------//

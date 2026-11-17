@@ -240,7 +240,15 @@ contract CuratedVaultHookSwapTest is VaultSetup {
         ICuratedVault.RebalanceIntent memory intent = _swapIntent();
         (, uint256 total1) = hook.totalAssets();
         intent.swapAmountIn = total1 + 1;
-        _refused(intent, ICuratedVault.Refusal.SwapExceedsInventory);
+        bytes memory signature = _sign(intent);
+
+        bytes memory refusal = abi.encodeWithSelector(
+            CuratedVaultHook.RebalanceRefused.selector, ICuratedVault.Refusal.SwapExceedsInventory
+        );
+        vm.expectRevert(refusal);
+        hook.rebalance(intent, signature);
+        vm.expectRevert(refusal);
+        hook.tryRebalance(intent, signature);
         assertEq(ref.reads(), 0);
     }
 
@@ -280,72 +288,126 @@ contract CuratedVaultHookSwapTest is VaultSetup {
         assertEq(venue.reenterResult(), abi.encodeWithSelector(CuratedVaultHook.Reentrancy.selector));
     }
 
-    /// @dev A trade of the pool's price to `tick`, as calldata for a venue to send to the router.
-    function _pushTo(int24 tick) internal view returns (bytes memory) {
-        SwapParams memory params = SwapParams(true, -int256(1e30), TickMath.getSqrtPriceAtTick(tick));
+    /// @dev A trade of the pool's price down to `sqrtPriceX96`, as calldata for a venue to send to the router.
+    function _pushTo(uint160 sqrtPriceX96) internal view returns (bytes memory) {
+        SwapParams memory params = SwapParams(true, -int256(1e30), sqrtPriceX96);
         return abi.encodeCall(swapRouter.swap, (poolKey, params, PoolSwapTest.TestSettings(false, false), ""));
     }
 
-    function _venueTradesThePool() internal {
-        vm.startPrank(address(venue));
+    /// @dev The pool's price `bps` hundredths of a basis point under the reference.
+    function _under(uint256 hundredths) internal view returns (uint160) {
+        return uint160(uint256(hook.referenceSqrtPriceX96(MID)) * (2_000_000 - hundredths) / 2_000_000);
+    }
+
+    function _traderWithTokens(address trader) internal {
+        token0.transfer(trader, 1e24);
+        vm.startPrank(trader);
         token0.approve(address(swapRouter), type(uint256).max);
         token1.approve(address(swapRouter), type(uint256).max);
         vm.stopPrank();
-        venue.setReentry(address(swapRouter), _pushTo(_refTick(MID) - 250));
+    }
+
+    function _poolSqrtPrice() internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
     }
 
     /// @dev While the venue fills the swap the vault's liquidity is out of the pool, and the pool's
-    /// price moves for nothing. Liquidity is not put back at a price the checks did not see.
+    /// price moves for nothing. Far from the reference, that fill is undone and the refusal says why.
     function test_swap_venueThatMovesThePoolDuringTheFillIsRefused() public {
-        _venueTradesThePool();
-        (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
+        _traderWithTokens(address(venue));
+        venue.setReentry(address(swapRouter), _pushTo(_under(250_00)));
+        uint160 sqrtPriceX96 = _poolSqrtPrice();
+        ICuratedVault.RebalanceIntent memory intent = _swapIntent();
 
-        _refused(_swapIntent(), ICuratedVault.Refusal.SwapFailed);
-        (uint160 sqrtPriceAfter,,,) = manager.getSlot0(poolKey.toId());
-        assertEq(sqrtPriceAfter, sqrtPriceX96);
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit Refused(hook.hashIntent(intent), ICuratedVault.Refusal.PoolPriceMoved, MID);
+        hook.tryRebalance(intent, _sign(intent));
+        _refused(intent, ICuratedVault.Refusal.PoolPriceMoved);
+        assertEq(_poolSqrtPrice(), sqrtPriceX96);
     }
 
-    /// @dev The same during the quote, which is a call like any other and comes after the pool's
-    /// price was read. That trade is a swap against the vault's old range and stands; the
-    /// rebalance does not happen.
+    /// @dev A move that stays within the bound on the pool's price is not a reason to stop.
+    function test_swap_venueThatNudgesThePoolDuringTheFillStillFills() public {
+        _traderWithTokens(address(venue));
+        venue.setReentry(address(swapRouter), _pushTo(_under(4_00)));
+        ICuratedVault.RebalanceIntent memory intent = _swapIntent();
+
+        (bool executed,) = hook.tryRebalance(intent, _sign(intent));
+        assertTrue(executed);
+        assertEq(_poolSqrtPrice(), _under(4_00));
+        assertEq(hook.tickLower(), intent.tickLower);
+    }
+
+    /// @dev The same during the quote, which is a call like any other. The pool's price is read
+    /// after it: a trade that leaves it far from the reference is a swap against the vault's old
+    /// range, which stands, and a recorded refusal.
     function test_swap_venueThatMovesThePoolDuringTheQuoteIsRefused() public {
-        _venueTradesThePool();
+        _traderWithTokens(address(venue));
+        venue.setReentry(address(swapRouter), _pushTo(_under(250_00)));
         venue.setReenterOnQuote(true);
         ICuratedVault.RebalanceIntent memory intent = _swapIntent();
         bytes memory signature = _sign(intent);
         Snapshot memory before = _snapshot();
 
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit Refused(hook.hashIntent(intent), ICuratedVault.Refusal.PoolOffReference, MID);
         (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, signature);
         assertFalse(executed);
-        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.SwapFailed));
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
         assertEq(hook.tickLower(), before.tickLower);
         assertEq(hook.tickUpper(), before.tickUpper);
         assertEq(hook.positionLiquidity(), before.liquidity);
         assertEq(hook.nonce(), before.nonce);
     }
 
-    /// @dev Without a swap there is no call to undo into a refusal: the rebalance reverts.
-    function test_rebalance_referenceThatMovesThePoolDuringTheReadReverts() public {
-        token0.transfer(address(ref), 1e24);
-        vm.prank(address(ref));
-        token0.approve(address(swapRouter), type(uint256).max);
-        ref.setReentry(address(swapRouter), _pushTo(_refTick(MID) - 250));
+    function test_swap_venueThatNudgesThePoolDuringTheQuoteStillFills() public {
+        _traderWithTokens(address(venue));
+        venue.setReentry(address(swapRouter), _pushTo(_under(4_00)));
+        venue.setReenterOnQuote(true);
+        ICuratedVault.RebalanceIntent memory intent = _swapIntent();
 
+        (bool executed,) = hook.tryRebalance(intent, _sign(intent));
+        assertTrue(executed);
+        assertEq(hook.tickLower(), intent.tickLower);
+    }
+
+    /// @dev Without a swap the only calls out are the reference's. Far: refused. Near: executed.
+    function test_rebalance_referenceThatMovesThePoolDuringTheReadIsRefused() public {
+        _traderWithTokens(address(ref));
+        ref.setReentry(address(swapRouter), _pushTo(_under(250_00)));
         ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
         Snapshot memory before = _snapshot();
-        vm.expectRevert(ICuratedVault.PoolPriceMoved.selector);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(CuratedVaultHook.RebalanceRefused.selector, ICuratedVault.Refusal.PoolOffReference)
+        );
         hook.rebalance(intent, signature);
-        vm.expectRevert(ICuratedVault.PoolPriceMoved.selector);
-        hook.tryRebalance(intent, signature);
         _assertUntouched(before);
+
+        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, signature);
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
+        assertEq(hook.nonce(), before.nonce);
+    }
+
+    function test_rebalance_referenceThatNudgesThePoolDuringTheReadExecutes() public {
+        _traderWithTokens(address(ref));
+        ref.setReentry(address(swapRouter), _pushTo(_under(4_00)));
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        (bool executed,) = hook.tryRebalance(intent, signature);
+        assertTrue(executed);
+        assertEq(_poolSqrtPrice(), _under(4_00));
+        assertEq(hook.tickLower(), intent.tickLower);
     }
 
     function test_executeIntent_onlyTheVaultItself() public {
         ICuratedVault.RebalanceIntent memory intent = _swapIntent();
         ICuratedVault.Check memory check;
         vm.expectRevert(CuratedVaultHook.OnlySelf.selector);
-        hook.executeIntent(intent, check);
+        hook.executeIntent(intent, abi.encode(check));
     }
 
     //-----------------//

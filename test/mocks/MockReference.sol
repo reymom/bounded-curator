@@ -67,7 +67,9 @@ contract MockReference is IPriceReference {
         (ok, reading) = tryRead();
         if (!ok || swapVenue == address(0)) return (ok, reading, best);
         uint256 amountOut = IPropAMM(swapVenue).quote(tokenIn, tokenIn == base ? quote : base, amountIn);
-        best = Quote(swapVenue, amountOut + amountOut * quoteMarkupBps / 10_000, swapQuotes);
+        best.venue = swapVenue;
+        best.amountOut = amountOut + amountOut * quoteMarkupBps / 10_000;
+        best.quotes = swapQuotes;
     }
 
     function tryRead() public returns (bool ok, Reading memory reading) {

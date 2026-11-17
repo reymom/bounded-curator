@@ -437,10 +437,36 @@ contract CuratedVaultHookTest is VaultSetup {
         _expectRefusal(ICuratedVault.Refusal.Expired);
         hook.rebalance(intent, signature);
 
-        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, signature);
-        assertFalse(executed);
-        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.Expired));
+        // Nothing about the block in that: no record either, however often it is submitted.
+        vm.recordLogs();
+        _expectRefusal(ICuratedVault.Refusal.Expired);
+        hook.tryRebalance(intent, signature);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(hook.lastRefusedBlock(hook.hashIntent(intent)), 0);
         assertEq(ref.reads(), 0, "an expired intent paid for a reference read");
+    }
+
+    /// @dev What is wrong with an intent before the reference is read reverts on both paths.
+    function test_tryRebalance_revertsForWhatIsFoundBeforeTheRead() public {
+        _seed(alice);
+        ICuratedVault.RebalanceIntent memory narrow = _intent(_refTick(MID), 20);
+        bytes memory signature = _sign(narrow);
+        _expectRefusal(ICuratedVault.Refusal.RangeTooNarrow);
+        hook.tryRebalance(narrow, signature);
+
+        ICuratedVault.RebalanceIntent memory inverted = _intent(_refTick(MID), 300);
+        (inverted.tickLower, inverted.tickUpper) = (inverted.tickUpper, inverted.tickLower);
+        signature = _sign(inverted);
+        _expectRefusal(ICuratedVault.Refusal.InvalidRange);
+        hook.tryRebalance(inverted, signature);
+
+        ICuratedVault.RebalanceIntent memory first = _intent(_refTick(MID), 300);
+        hook.rebalance(first, _sign(first));
+        ICuratedVault.RebalanceIntent memory second = _intent(_refTick(MID), 200);
+        signature = _sign(second);
+        _expectRefusal(ICuratedVault.Refusal.RateLimited);
+        hook.tryRebalance(second, signature);
+        assertEq(ref.reads(), 1);
     }
 
     function test_rebalance_wrongSignerReverts() public {

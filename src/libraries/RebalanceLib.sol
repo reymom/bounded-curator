@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -20,6 +23,18 @@ import {ReferencePrice} from "./ReferencePrice.sol";
 /// needs arrives as arguments, and the tokens it moves are the hook's.
 library RebalanceLib {
     using SafeERC20 for IERC20;
+    using StateLibrary for IPoolManager;
+
+    /// @dev The vault's event, emitted from here for the swap that filled.
+    event InventorySwapped(
+        bytes32 indexed intentHash,
+        address indexed venue,
+        bool zeroForOne,
+        uint256 amountIn,
+        uint256 amountOut,
+        uint256 quote,
+        uint256 floor
+    );
 
     uint256 internal constant BPS = 10_000;
     uint256 internal constant PRICE_SCALE = 1e18;
@@ -29,6 +44,8 @@ library RebalanceLib {
 
     /// @notice The vault's deployment constants, as the checks need them.
     struct Limits {
+        IPoolManager manager;
+        PoolId poolId;
         IPriceReference priceReference;
         bool baseIsCurrency0;
         address token0;
@@ -43,9 +60,8 @@ library RebalanceLib {
         uint8 minSwapQuotes;
     }
 
-    /// @notice The pool's price and what the vault could swap: idle balances plus the position's principal.
+    /// @notice What the vault could swap: idle balances plus the position's principal.
     struct PoolState {
-        uint160 sqrtPriceX96;
         uint256 available0;
         uint256 available1;
     }
@@ -90,9 +106,10 @@ library RebalanceLib {
         // does not is one-sided, and is bought through on the price's way back by whoever pushed
         // it, for less than they sold the same inventory into the old range. Whoever submits can
         // trade the pool back first: that is arbitrage where there is liquidity and free where
-        // there is none.
-        result.poolSqrtPriceX96 = pool.sqrtPriceX96;
-        result.poolDeviationBps = ReferencePrice.deviationBps(pool.sqrtPriceX96, result.refSqrtPriceX96);
+        // there is none. The price is read here, after the reference called its venues: what one
+        // of them did to the pool in its quote is part of what is measured.
+        (uint160 sqrtPriceX96,,,) = limits.manager.getSlot0(limits.poolId);
+        result.poolDeviationBps = ReferencePrice.deviationBps(sqrtPriceX96, result.refSqrtPriceX96);
         if (result.poolDeviationBps > limits.poolDeviationCeilingBps) {
             result.refusal = ICuratedVault.Refusal.PoolOffReference;
             return result;
@@ -205,8 +222,18 @@ library RebalanceLib {
         result.swapFloor = floorOf(best.amountOut, shortfall);
 
         uint256 atMid = valueAtMid(intent.swapAmountIn, result.refMid, intent.swapZeroForOne == limits.baseIsCurrency0);
-        if (result.swapFloor < floorOf(atMid, limits.swapLossCeilingBps)) {
-            return ICuratedVault.Refusal.QuoteOffReference;
+        uint256 lowestFloor = floorOf(atMid, limits.swapLossCeilingBps);
+        if (result.swapFloor < lowestFloor) return ICuratedVault.Refusal.QuoteOffReference;
+
+        // The venues to fall back on when the best does not fill. A quote that is not honoured is
+        // not the market's, so each is held to its own quote less the same shortfall, and to the
+        // same distance from the reference mid.
+        for (uint256 i; i < 2; ++i) {
+            uint256 floor = floorOf(best.nextAmountsOut[i], shortfall);
+            if (best.nextVenues[i] == address(0) || floor < lowestFloor) break;
+            result.swapNextVenues[i] = best.nextVenues[i];
+            result.swapNextQuotes[i] = best.nextAmountsOut[i];
+            result.swapNextFloors[i] = floor;
         }
         return ICuratedVault.Refusal.None;
     }
@@ -296,14 +323,56 @@ library RebalanceLib {
     // Swap  //
     //-------//
 
-    /// @notice Sells `amountIn` of `tokenIn` to `venue` and requires at least `floor` of `tokenOut` back.
-    /// @dev Runs as the vault (delegatecall). Push payment, as the venues expect. The venue's return
-    /// value is ignored: what counts is what the vault's balances did.
-    /// @return received The increase of the vault's `tokenOut` balance.
-    function swap(address venue, address tokenIn, address tokenOut, uint256 amountIn, uint256 floor)
+    /// @notice Sells the intent's amount to the venue that quoted it best, then to the next best,
+    /// until one fills at its own floor. At most three venues.
+    /// @dev Runs as the vault (delegatecall). Each attempt is a call the vault makes to itself, so
+    /// one that fails is undone on its own: the tokens sent, and anything the venue did. Reverts
+    /// with the best venue's failure when none fills.
+    /// @return received The increase of the vault's balance of the bought token.
+    function swapAny(ICuratedVault.RebalanceIntent calldata intent, ICuratedVault.Check memory result)
         external
         returns (uint256 received)
     {
+        bytes memory failure;
+        for (uint256 i; i < 3; ++i) {
+            (address venue, uint256 quote, uint256 floor) = i == 0
+                ? (result.swapVenue, result.swapQuote, result.swapFloor)
+                : (result.swapNextVenues[i - 1], result.swapNextQuotes[i - 1], result.swapNextFloors[i - 1]);
+            if (venue == address(0)) break;
+            try ICuratedVault(address(this))
+                .swapAttempt(venue, intent.swapZeroForOne, intent.swapAmountIn, floor, result.refSqrtPriceX96) returns (
+                uint256 received_
+            ) {
+                emit InventorySwapped(
+                    result.intentHash, venue, intent.swapZeroForOne, intent.swapAmountIn, received_, quote, floor
+                );
+                return received_;
+            } catch (bytes memory reason) {
+                if (i == 0) failure = reason;
+            }
+        }
+        assembly ("memory-safe") {
+            revert(add(failure, 0x20), mload(failure))
+        }
+    }
+
+    /// @notice One attempt: sells `amountIn` to `venue` and requires at least `floor` back, and the
+    /// pool's price still within the deployment's distance of the reference afterwards.
+    /// @dev Runs as the vault (delegatecall). Push payment, as the venues expect. The venue's return
+    /// value is ignored: what counts is what the vault's balances did. The vault's liquidity is
+    /// out of the pool during the call, so the pool's price moves for nothing: it is measured
+    /// again before any liquidity goes back.
+    /// @return received The increase of the vault's balance of the bought token.
+    function swap(
+        address venue,
+        bool zeroForOne,
+        uint256 amountIn,
+        uint256 floor,
+        uint160 refSqrtPriceX96,
+        Limits memory limits
+    ) external returns (uint256 received) {
+        (address tokenIn, address tokenOut) =
+            zeroForOne ? (limits.token0, limits.token1) : (limits.token1, limits.token0);
         uint256 inBefore = IERC20(tokenIn).balanceOf(address(this));
         uint256 outBefore = IERC20(tokenOut).balanceOf(address(this));
 
@@ -315,5 +384,10 @@ library RebalanceLib {
         if (inAfter + amountIn < inBefore) revert ICuratedVault.SwapOverspent();
         received = outAfter > outBefore ? outAfter - outBefore : 0;
         if (received < floor) revert ICuratedVault.SwapShortfall(received, floor);
+
+        (uint160 sqrtPriceX96,,,) = limits.manager.getSlot0(limits.poolId);
+        if (ReferencePrice.deviationBps(sqrtPriceX96, refSqrtPriceX96) > limits.poolDeviationCeilingBps) {
+            revert ICuratedVault.PoolPriceMoved();
+        }
     }
 }

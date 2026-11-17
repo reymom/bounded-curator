@@ -254,9 +254,16 @@ contract PropAmmReference is IPriceReference {
             (bool success, uint256 amountOut) = _quote(list[i], tokenIn, tokenOut, amountIn, cfg.venueGasLimit);
             if (!success || amountOut == 0 || amountOut > ceiling) continue;
             ++best.quotes;
+            // The three largest answers, in order.
             if (amountOut > best.amountOut) {
-                best.amountOut = amountOut;
-                best.venue = list[i];
+                (best.nextVenues[1], best.nextAmountsOut[1]) = (best.nextVenues[0], best.nextAmountsOut[0]);
+                (best.nextVenues[0], best.nextAmountsOut[0]) = (best.venue, best.amountOut);
+                (best.venue, best.amountOut) = (list[i], amountOut);
+            } else if (amountOut > best.nextAmountsOut[0]) {
+                (best.nextVenues[1], best.nextAmountsOut[1]) = (best.nextVenues[0], best.nextAmountsOut[0]);
+                (best.nextVenues[0], best.nextAmountsOut[0]) = (list[i], amountOut);
+            } else if (amountOut > best.nextAmountsOut[1]) {
+                (best.nextVenues[1], best.nextAmountsOut[1]) = (list[i], amountOut);
             }
         }
     }
