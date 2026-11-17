@@ -30,6 +30,7 @@ abstract contract VaultSetup is Test, Deployers {
     uint256 internal constant MID = 1800e6;
     uint24 internal constant FEE = 500;
     int24 internal constant SPACING = 10;
+    uint32 internal constant CURATOR_DELAY = 2 days;
     int24 internal constant MIN_RANGE_WIDTH = 100;
     uint32 internal constant MAX_REBALANCES_PER_BLOCK = 1;
     uint16 internal constant DEVIATION_CEILING_BPS = 30;
@@ -83,6 +84,7 @@ abstract contract VaultSetup is Test, Deployers {
             currency1: currency1_,
             fee: FEE,
             tickSpacing: SPACING,
+            curatorDelay: CURATOR_DELAY,
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: MAX_REBALANCES_PER_BLOCK,
             deviationCeilingBps: DEVIATION_CEILING_BPS,
@@ -115,6 +117,13 @@ abstract contract VaultSetup is Test, Deployers {
     //----------//
     // Helpers  //
     //----------//
+
+    /// @dev The owner (this contract) names a curator, the delay passes, the curator takes over.
+    function _replaceCurator(CuratedVaultHook vault, address newCurator) internal {
+        vault.proposeCurator(newCurator);
+        skip(CURATOR_DELAY);
+        vault.appointCurator();
+    }
 
     /// @dev The tick of the reference price `mid` in the pool's order, rounded down to the spacing.
     function _refTick(uint256 mid) internal view returns (int24 tick) {

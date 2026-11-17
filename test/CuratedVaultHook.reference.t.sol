@@ -90,7 +90,7 @@ contract CuratedVaultHookReferenceTest is VaultSetup {
     // The deployer, after deploying //
     //-------------------------------//
 
-    /// @dev The owner of the vault appoints a curator of their own, walks the pool a hundred times
+    /// @dev The owner of the vault names a curator of their own, waits out the delay, walks the pool a hundred times
     /// away from the market and signs for a range and a swap there. The venues behind the
     /// reference are the ones it was deployed with, so the reference still says the market's
     /// price and the intent is refused.
@@ -99,7 +99,7 @@ contract CuratedVaultHookReferenceTest is VaultSetup {
         _seed(alice);
 
         uint256 key = 0xBAD;
-        hook.setCurator(vm.addr(key));
+        _replaceCurator(hook, vm.addr(key));
         int24 fakeTick = _floor(_refTick(MID) - 46_000);
         _movePool(fakeTick);
         uint256 exitValue = _aliceExitValue();

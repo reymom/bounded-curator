@@ -48,8 +48,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
 
     /// @notice Deployment parameters.
     /// @param priceReference The price reference. Its base and quote tokens must be the pool's two currencies.
-    /// @param owner Initialises the pool and appoints the curator.
+    /// @param owner Initialises the pool and replaces the curator, after `curatorDelay`.
     /// @param curator Signer of rebalance intents. An EOA or an ERC-1271 contract.
+    /// @param curatorDelay Seconds between the owner naming a new curator and that curator being
+    /// able to take over. Depositors who do not want the new one have that long to withdraw.
     /// @param minRangeWidth Smallest `tickUpper - tickLower` a position may have.
     /// @param maxRebalancesPerBlock Largest number of rebalances executed in one block.
     /// @param deviationCeilingBps Largest distance between a new range's centre and the reference.
@@ -69,6 +71,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         Currency currency1;
         uint24 fee;
         int24 tickSpacing;
+        uint32 curatorDelay;
         int24 minRangeWidth;
         uint32 maxRebalancesPerBlock;
         uint16 deviationCeilingBps;
@@ -107,6 +110,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     uint24 public immutable fee;
     int24 public immutable tickSpacing;
     PoolId public immutable poolId;
+    uint32 public immutable curatorDelay;
     int24 public immutable minRangeWidth;
     uint32 public immutable maxRebalancesPerBlock;
     uint16 public immutable deviationCeilingBps;
@@ -122,6 +126,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
 
     address public owner;
     address public curator;
+    /// @notice The curator the owner has named to replace the current one, zero when none.
+    address public pendingCurator;
+    /// @notice The timestamp from which `pendingCurator` can take over.
+    uint64 public pendingCuratorFrom;
     /// @notice The nonce the next executable intent must carry.
     uint256 public nonce;
     /// @dev The range of the vault's position and the idle balances it accounts for.
@@ -176,6 +184,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     /// @param refMid Reference mid at the refusal, zero when there was none or it was not read.
     event Refused(bytes32 indexed intentHash, Refusal reason, uint256 refMid);
     event CuratorSet(address indexed previousCurator, address indexed newCurator);
+    /// @notice The owner named `newCurator` (zero: withdrew the name) to take over from `from`.
+    event CuratorProposed(address indexed newCurator, uint256 from);
     event NonceInvalidated(uint256 newNonce);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -185,6 +195,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
 
     error NotOwner();
     error NotCurator();
+    error CuratorNotDue();
     error ZeroAddress();
     error Reentrancy();
     error NativeCurrencyNotSupported();
@@ -256,6 +267,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         currency1 = p.currency1;
         fee = p.fee;
         tickSpacing = p.tickSpacing;
+        curatorDelay = p.curatorDelay;
         poolId = PoolKey(p.currency0, p.currency1, p.fee, p.tickSpacing, this).toId();
         minRangeWidth = p.minRangeWidth;
         maxRebalancesPerBlock = p.maxRebalancesPerBlock;
@@ -313,8 +325,19 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         poolManager.initialize(poolKey(), sqrtPriceX96);
     }
 
-    function setCurator(address newCurator) external onlyOwner {
-        if (newCurator == address(0)) revert ZeroAddress();
+    /// @notice Names the curator that will replace the current one once `curatorDelay` has passed.
+    /// Naming another restarts the wait; the zero address withdraws the name.
+    function proposeCurator(address newCurator) external onlyOwner {
+        pendingCurator = newCurator;
+        pendingCuratorFrom = uint64(block.timestamp) + curatorDelay;
+        emit CuratorProposed(newCurator, pendingCuratorFrom);
+    }
+
+    /// @notice Makes the named curator the curator, once its wait is over. Anyone can call it.
+    function appointCurator() external {
+        address newCurator = pendingCurator;
+        if (newCurator == address(0) || block.timestamp < pendingCuratorFrom) revert CuratorNotDue();
+        pendingCurator = address(0);
         emit CuratorSet(curator, newCurator);
         curator = newCurator;
         // Intents signed by the previous curator for the current nonce are void for the new one

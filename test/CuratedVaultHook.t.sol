@@ -326,7 +326,7 @@ contract CuratedVaultHookTest is VaultSetup {
     function test_withdraw_worksWithoutReferenceOrCurator() public {
         _seed(alice);
         ref.setReverting(true);
-        hook.setCurator(makeAddr("nobody"));
+        _replaceCurator(hook, makeAddr("nobody"));
         uint256 reads = ref.reads();
 
         uint256 shares = hook.balanceOf(alice);
@@ -555,7 +555,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
         // Another vault with the same curator does not accept it.
         CuratedVaultHook other = _deployHook(manager, ref, address(this), bob, currency0, currency1);
-        other.setCurator(curator);
+        _replaceCurator(other, curator);
         other.initializePool(hook.referenceSqrtPriceX96(MID), hook.tickLower(), hook.tickUpper());
         intent.nonce = other.nonce();
         bytes memory resigned = _sign(intent);
@@ -572,7 +572,7 @@ contract CuratedVaultHookTest is VaultSetup {
     function test_rebalance_contractCuratorSignsThroughERC1271() public {
         _seed(alice);
         MockERC1271Wallet wallet = new MockERC1271Wallet(curator);
-        hook.setCurator(address(wallet));
+        _replaceCurator(hook, address(wallet));
 
         ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         hook.rebalance(intent, _sign(intent));
@@ -601,12 +601,63 @@ contract CuratedVaultHookTest is VaultSetup {
 
         vm.prank(alice);
         vm.expectRevert(CuratedVaultHook.NotOwner.selector);
-        hook.setCurator(alice);
+        hook.proposeCurator(alice);
 
-        hook.setCurator(vm.addr(0xBAD));
+        _replaceCurator(hook, vm.addr(0xBAD));
         intent.nonce = hook.nonce();
         vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
         hook.rebalance(intent, signature);
+    }
+
+    /// @dev The owner names a curator and nothing changes for `curatorDelay`: the old one still
+    /// signs, the named one cannot, and depositors can leave before it does.
+    function test_curator_replacementWaitsOutTheDelay() public {
+        _seed(alice);
+        uint256 newKey = 0xBAD;
+        hook.proposeCurator(vm.addr(newKey));
+        assertEq(hook.pendingCurator(), vm.addr(newKey));
+        assertEq(hook.pendingCuratorFrom(), block.timestamp + CURATOR_DELAY);
+        assertEq(hook.curator(), curator);
+
+        vm.expectRevert(CuratedVaultHook.CuratorNotDue.selector);
+        hook.appointCurator();
+        skip(CURATOR_DELAY - 1);
+        vm.expectRevert(CuratedVaultHook.CuratorNotDue.selector);
+        hook.appointCurator();
+
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory byTheNamed = _sign(intent, newKey);
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        hook.rebalance(intent, byTheNamed);
+        hook.rebalance(intent, _sign(intent));
+
+        uint256 held = hook.balanceOf(alice);
+        vm.prank(alice);
+        hook.withdraw(held, 0, 0, alice);
+
+        // Anyone can complete it once the wait is over, once.
+        skip(1);
+        vm.prank(bob);
+        hook.appointCurator();
+        assertEq(hook.curator(), vm.addr(newKey));
+        assertEq(hook.pendingCurator(), address(0));
+        vm.expectRevert(CuratedVaultHook.CuratorNotDue.selector);
+        hook.appointCurator();
+    }
+
+    function test_curator_namingAnotherRestartsTheWaitAndZeroWithdrawsIt() public {
+        hook.proposeCurator(alice);
+        skip(CURATOR_DELAY - 1);
+        hook.proposeCurator(bob);
+        skip(1);
+        vm.expectRevert(CuratedVaultHook.CuratorNotDue.selector);
+        hook.appointCurator();
+
+        hook.proposeCurator(address(0));
+        skip(CURATOR_DELAY);
+        vm.expectRevert(CuratedVaultHook.CuratorNotDue.selector);
+        hook.appointCurator();
+        assertEq(hook.curator(), curator);
     }
 
     //-------//
@@ -711,6 +762,7 @@ contract CuratedVaultHookTest is VaultSetup {
             currency1: currency1,
             fee: FEE,
             tickSpacing: SPACING,
+            curatorDelay: CURATOR_DELAY,
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: 1,
             deviationCeilingBps: 0,

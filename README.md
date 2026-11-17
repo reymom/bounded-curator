@@ -34,8 +34,10 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
     distance bounds for the range and for the pool's price, the largest shortfall a curator may
     sign for, the largest distance of a swap's floor below the reference mid, how many venues
     must quote a swap's size, and the reference itself with its venues and parameters.
-  - Not fixed: the owner of the vault appoints the curator and can replace it at any time. A
-    curator, whoever appoints it, signs within the bounds above and cannot widen them.
+  - Not fixed: the curator. The owner of the vault names a new one (`proposeCurator`) and it
+    takes over (`appointCurator`, callable by anyone) once the deployment's `curatorDelay` has
+    passed, two days in the tests and the script. Until then the old curator signs and depositors
+    can withdraw. A curator, whoever names it, signs within the bounds above and cannot widen them.
 - `src/libraries/RebalanceLib.sol`: the checks of an intent, the floor arithmetic, the venue swap
   with its balance check, and the position arithmetic (the principal of a position by the pool's
   own `SqrtPriceMath`, the liquidity two balances buy without reverting for any range or price).

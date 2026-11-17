@@ -64,6 +64,7 @@ contract Deploy is Script {
             currency1: Currency.wrap(WETH),
             fee: uint24(vm.envOr("POOL_FEE", uint256(500))),
             tickSpacing: int24(int256(vm.envOr("POOL_TICK_SPACING", uint256(10)))),
+            curatorDelay: uint32(vm.envOr("CURATOR_DELAY", uint256(2 days))),
             minRangeWidth: int24(int256(vm.envOr("MIN_RANGE_WIDTH", uint256(100)))),
             maxRebalancesPerBlock: uint32(vm.envOr("MAX_REBALANCES_PER_BLOCK", uint256(1))),
             deviationCeilingBps: uint16(vm.envOr("DEVIATION_CEILING_BPS", uint256(30))),
