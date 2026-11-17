@@ -21,7 +21,10 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
   - The pool's own price: no rebalance executes while it is further from the reference than the
     deployment allows, whatever range the intent asks for. A range around a pushed price is traded
     against where it stands; a range clear of it is one-sided and is bought through on the way
-    back. Whoever submits the intent can trade the pool to the reference first.
+    back. Whoever submits the intent can trade the pool to the reference first. The price at
+    which the new range is placed must be the one that was checked: the reference's venues and
+    the swap's venue are called in between, and a rebalance during which the pool's price
+    changed reverts.
   - The inventory swap: after removing liquidity the hook sells the signed amount to the venue
     behind the reference that quotes that exact size best, by calling the venue directly. The fill
     must be at least that quote less the shortfall the curator signed, measured on the vault's own
@@ -31,9 +34,11 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
     distance bounds for the range and for the pool's price, the largest shortfall a curator may
     sign for, the largest distance of a swap's floor below the reference mid, and how many venues
     must quote a swap's size.
-- `src/libraries/RebalanceLib.sol`: the checks of an intent, the floor arithmetic and the venue swap
-  with its balance check. An external library the hook calls by delegatecall, which keeps the hook
-  under the contract size limit.
+- `src/libraries/RebalanceLib.sol`: the checks of an intent, the floor arithmetic, the venue swap
+  with its balance check, and the position arithmetic (the principal of a position by the pool's
+  own `SqrtPriceMath`, the liquidity two balances buy without reverting for any range or price).
+  An external library the hook calls by delegatecall, which keeps the hook under the contract
+  size limit.
 - `src/libraries/ReferencePrice.sol`: the reference mid (quote per base, raw units, 1e18 scale) as a
   pool `sqrtPriceX96` in either token order, and the distance between two pool prices in basis points.
 - `src/PropAmmReference.sol`: the price reference. It asks each configured venue for a two-sided quote
@@ -53,15 +58,20 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
 Tests:
 
 - `test/CuratedVaultHook.t.sol`: the hook on a local PoolManager with a mock reference: deposits and
-  withdrawals, the bound, signatures (replay, deadline, wrong signer, chain and contract binding,
-  ERC-1271), the caps, a missing reference, a pushed pool price, reentrancy.
+  withdrawals (a first deposit after tokens were sent to the vault, a deposit whose liquidity does
+  not fit a signed 128-bit number), the bound, signatures (replay, deadline, wrong signer, chain
+  and contract binding, ERC-1271), the caps, ranges hundreds of thousands of ticks wide, a missing
+  reference, a pushed pool price (every range is refused, the push-widen-return trade loses, a
+  price at the edge of the new range), reentrancy.
 - `test/CuratedVaultHook.swap.t.sol`: the inventory swap with a mock venue: the floor arithmetic, a
   fill at the quote, under-delivery, a lying return value, the ceiling on the curator's tolerance,
-  the `Inside` bound mode, the refusal record.
+  a venue that moves the pool's price during its quote or its fill, the `Inside` bound mode, the
+  refusal record.
 - `test/CuratedVaultHook.fuzz.t.sol` and `test/CuratedVaultHook.invariant.t.sol`: share accounting
-  under random deposits, swaps, rebalances and withdrawals; every depositor can always exit; no
-  rebalance lowers the vault's value at the reference mid by more than the deployment's ceiling on
-  what it swapped.
+  under random deposits, donations, swaps, rebalances and withdrawals; a deposit of any size up to
+  2^256 reverts or pays for its shares; the position arithmetic over every range, price and
+  amount; every depositor can always exit; no rebalance lowers the vault's value at the reference
+  mid by more than the deployment's ceiling on what it swapped.
 - `test/CuratedVaultHook.fork.t.sol`: the hook on a mainnet fork (the deployed PoolManager, a new
   USDC/WETH pool) with the reference reading five venues: an intent on the reference executes, one
   40 bps off is refused, a pushed pool price refuses every intent until it is traded back, and
@@ -115,7 +125,7 @@ git submodule update --init --recursive
 forge test                                  # everything
 forge test --no-match-contract Fork         # unit tests only, no network
 forge test --match-contract Fork -vv        # fork tests, with the quotes and gas they log
-forge build --sizes                         # the hook is 22.2 kB of the 24.6 kB limit, the library 8.8 kB
+forge build --sizes                         # the hook is 22.4 kB of the 24.6 kB limit, the library 8.8 kB
 ```
 
 The fixture's fork tests pin block 26,431,092 and need an archive RPC until Foundry has cached that block.
