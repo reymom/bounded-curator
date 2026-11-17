@@ -6,21 +6,17 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Position} from "@uniswap/v4-core/src/libraries/Position.sol";
-import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
-import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
 import {ICuratedVault} from "./interfaces/ICuratedVault.sol";
 import {IPriceReference} from "./interfaces/IPriceReference.sol";
+import {PositionLib} from "./libraries/PositionLib.sol";
 import {RebalanceLib} from "./libraries/RebalanceLib.sol";
 
 /// @title CuratedVaultHook
@@ -45,8 +41,6 @@ import {RebalanceLib} from "./libraries/RebalanceLib.sol";
 contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedVault {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
-    using SafeERC20 for IERC20;
-    using SafeCast for uint256;
 
     //--------//
     // Types  //
@@ -85,13 +79,6 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         uint8 minSwapQuotes;
     }
 
-    enum Action {
-        Deposit,
-        Withdraw,
-        Remove,
-        Add
-    }
-
     //------------//
     // Constants  //
     //------------//
@@ -100,9 +87,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         "RebalanceIntent(int24 tickLower,int24 tickUpper,uint8 boundMode,uint16 maxDeviationBps,bool swapZeroForOne,uint256 swapAmountIn,uint16 maxShortfallBps,uint48 deadline,uint256 nonce)"
     );
     /// @notice Shares locked forever by the first deposit, so the supply never returns to zero.
-    uint256 public constant MINIMUM_SHARES = 1000;
+    uint256 public constant MINIMUM_SHARES = PositionLib.MINIMUM_SHARES;
     /// @notice Smallest deposit that may start an empty vault.
-    uint256 public constant MINIMUM_FIRST_DEPOSIT = 1e6;
+    uint256 public constant MINIMUM_FIRST_DEPOSIT = PositionLib.MINIMUM_FIRST_DEPOSIT;
     uint256 internal constant BPS = 10_000;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
     /// @dev keccak256("CuratedVaultHook.lock"), a transient storage slot.
@@ -137,9 +124,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     address public curator;
     /// @notice The nonce the next executable intent must carry.
     uint256 public nonce;
-    /// @notice The range of the vault's position.
-    int24 public tickLower;
-    int24 public tickUpper;
+    /// @dev The range of the vault's position and the idle balances it accounts for.
+    PositionLib.State internal _position;
     bool public initialized;
     uint64 internal _lastRebalanceBlock;
     uint32 internal _rebalancesInBlock;
@@ -210,8 +196,6 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     error OnlyVaultAddsLiquidity();
     error InvalidRange();
     error ZeroShares();
-    error FirstDepositTooSmall();
-    error MaxAmountExceeded(uint256 amount0, uint256 amount1);
     error MinAmountNotMet(uint256 amount0, uint256 amount1);
     error InvalidSignature();
     error InvalidNonce(uint256 expected);
@@ -325,8 +309,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
             revert InvalidRange();
         }
         initialized = true;
-        tickLower = tickLower_;
-        tickUpper = tickUpper_;
+        (_position.tickLower, _position.tickUpper) = (tickLower_, tickUpper_);
         poolManager.initialize(poolKey(), sqrtPriceX96);
     }
 
@@ -359,17 +342,28 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         return PoolKey(currency0, currency1, fee, tickSpacing, this);
     }
 
+    /// @notice Lower tick of the vault's position.
+    function tickLower() public view returns (int24) {
+        return _position.tickLower;
+    }
+
+    /// @notice Upper tick of the vault's position.
+    function tickUpper() public view returns (int24) {
+        return _position.tickUpper;
+    }
+
     /// @notice Liquidity of the vault's position.
     function positionLiquidity() public view returns (uint128) {
         return poolManager.getPositionLiquidity(
-            poolId, Position.calculatePositionKey(address(this), tickLower, tickUpper, bytes32(0))
+            poolId, Position.calculatePositionKey(address(this), _position.tickLower, _position.tickUpper, bytes32(0))
         );
     }
 
-    /// @notice Tokens held outside the position.
+    /// @notice Tokens the vault holds outside the position, by its own account: what deposits paid
+    /// towards them, collected fees, what a rebalance left over or swapped for. Tokens sent to the
+    /// vault by anything else are not in it and are not shared out.
     function idleBalances() public view returns (uint256 idle0, uint256 idle1) {
-        idle0 = currency0.balanceOfSelf();
-        idle1 = currency1.balanceOfSelf();
+        return (_position.idle0, _position.idle1);
     }
 
     /// @notice The vault's tokens at the pool's current price: the position's principal plus idle
@@ -380,10 +374,11 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     }
 
     function _totalAssets(uint160 sqrtPriceX96) internal view returns (uint256 amount0, uint256 amount1) {
-        (amount0, amount1) = RebalanceLib.amountsForLiquidity(sqrtPriceX96, tickLower, tickUpper, positionLiquidity());
-        (uint256 idle0, uint256 idle1) = idleBalances();
-        amount0 += idle0;
-        amount1 += idle1;
+        (amount0, amount1) = PositionLib.amountsForLiquidity(
+            sqrtPriceX96, _position.tickLower, _position.tickUpper, positionLiquidity()
+        );
+        amount0 += _position.idle0;
+        amount1 += _position.idle1;
     }
 
     /// @notice EIP-712 digest the curator signs for `intent`.
@@ -415,8 +410,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         if (shares == 0) revert ZeroShares();
         if (recipient == address(0)) revert ZeroAddress();
 
-        bytes memory result =
-            poolManager.unlock(abi.encode(Action.Deposit, abi.encode(msg.sender, shares, amount0Max, amount1Max)));
+        bytes memory result = poolManager.unlock(
+            abi.encode(PositionLib.Action.Deposit, abi.encode(msg.sender, shares, amount0Max, amount1Max))
+        );
         bool first;
         (amount0, amount1, first) = abi.decode(result, (uint256, uint256, bool));
 
@@ -442,7 +438,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         uint256 supply = totalSupply();
         _burn(msg.sender, shares);
 
-        bytes memory result = poolManager.unlock(abi.encode(Action.Withdraw, abi.encode(recipient, shares, supply)));
+        bytes memory result =
+            poolManager.unlock(abi.encode(PositionLib.Action.Withdraw, abi.encode(recipient, shares, supply)));
         (amount0, amount1) = abi.decode(result, (uint256, uint256));
         if (amount0 < amount0Min || amount1 < amount1Min) revert MinAmountNotMet(amount0, amount1);
 
@@ -567,14 +564,13 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
             _rebalancesInBlock = 1;
         }
 
-        poolManager.unlock(abi.encode(Action.Remove, ""));
+        poolManager.unlock(abi.encode(PositionLib.Action.Remove, ""));
 
-        if (intent.swapAmountIn != 0) RebalanceLib.swapAny(intent, result);
+        if (intent.swapAmountIn != 0) RebalanceLib.swapAny(intent, result, _position);
 
-        tickLower = intent.tickLower;
-        tickUpper = intent.tickUpper;
+        (_position.tickLower, _position.tickUpper) = (intent.tickLower, intent.tickUpper);
         (uint160 sqrtPriceX96, uint128 liquidity) =
-            abi.decode(poolManager.unlock(abi.encode(Action.Add, "")), (uint160, uint128));
+            abi.decode(poolManager.unlock(abi.encode(PositionLib.Action.Add, "")), (uint160, uint128));
 
         emit Rebalanced(result.intentHash, result.refMid, result.rangeCentre, result.venuesUsed);
         emit RebalanceDetail(
@@ -592,146 +588,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     // Unlock callback  //
     //------------------//
 
+    /// @dev Everything the vault does inside the lock is in `PositionLib`, which runs as the vault.
     function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
-        (Action action, bytes memory args) = abi.decode(data, (Action, bytes));
-        if (action == Action.Deposit) return _onDeposit(args);
-        if (action == Action.Withdraw) return _onWithdraw(args);
-        if (action == Action.Remove) return _onRemove();
-        return _onAdd();
-    }
-
-    function _onDeposit(bytes memory args) internal returns (bytes memory) {
-        (address payer, uint256 shares, uint256 amount0Max, uint256 amount1Max) =
-            abi.decode(args, (address, uint256, uint256, uint256));
-
-        (uint256 liquidityDelta, uint256 toIdle0, uint256 toIdle1, bool first) = _depositParts(shares);
-
-        uint256 amount0 = toIdle0;
-        uint256 amount1 = toIdle1;
-        if (liquidityDelta != 0) {
-            // The cast reverts above `type(int128).max`: a deposit only ever adds liquidity, so
-            // neither amount of the delta is positive.
-            BalanceDelta delta = _modifyLiquidity(tickLower, tickUpper, liquidityDelta.toInt128());
-            amount0 += uint256(uint128(-delta.amount0()));
-            amount1 += uint256(uint128(-delta.amount1()));
-        }
-        if (amount0 > amount0Max || amount1 > amount1Max) revert MaxAmountExceeded(amount0, amount1);
-
-        _settleFrom(currency0, payer, amount0 - toIdle0);
-        _settleFrom(currency1, payer, amount1 - toIdle1);
-        if (toIdle0 != 0) IERC20(Currency.unwrap(currency0)).safeTransferFrom(payer, address(this), toIdle0);
-        if (toIdle1 != 0) IERC20(Currency.unwrap(currency1)).safeTransferFrom(payer, address(this), toIdle1);
-
-        return abi.encode(amount0, amount1, first);
-    }
-
-    /// @dev What `shares` add to the position and to each idle balance, rounded up. Collects the
-    /// position's fees first, so they belong to the supply that earned them.
-    function _depositParts(uint256 shares)
-        internal
-        returns (uint256 liquidityDelta, uint256 toIdle0, uint256 toIdle1, bool first)
-    {
-        uint128 liquidity = positionLiquidity();
-        if (liquidity != 0) _collectFees();
-        (uint256 idle0, uint256 idle1) = idleBalances();
-
-        // A vault without shares, or one that holds nothing, starts over: shares are liquidity.
-        // Tokens sent to it before the first deposit belong to that deposit's shares.
-        uint256 supply = totalSupply();
-        first = supply == 0 || (liquidity == 0 && idle0 == 0 && idle1 == 0);
-        if (first) {
-            if (shares < MINIMUM_FIRST_DEPOSIT) revert FirstDepositTooSmall();
-            liquidityDelta = shares;
-        } else {
-            liquidityDelta = FullMath.mulDivRoundingUp(liquidity, shares, supply);
-            toIdle0 = FullMath.mulDivRoundingUp(idle0, shares, supply);
-            toIdle1 = FullMath.mulDivRoundingUp(idle1, shares, supply);
-        }
-    }
-
-    /// @dev `supply` is the share supply before the burn.
-    function _onWithdraw(bytes memory args) internal returns (bytes memory) {
-        (address recipient, uint256 shares, uint256 supply) = abi.decode(args, (address, uint256, uint256));
-
-        uint128 liquidity = positionLiquidity();
-        if (liquidity != 0) _collectFees();
-        (uint256 idle0, uint256 idle1) = idleBalances();
-
-        uint256 amount0 = FullMath.mulDiv(idle0, shares, supply);
-        uint256 amount1 = FullMath.mulDiv(idle1, shares, supply);
-        if (amount0 != 0) currency0.transfer(recipient, amount0);
-        if (amount1 != 0) currency1.transfer(recipient, amount1);
-
-        uint256 liquidityDelta = FullMath.mulDiv(liquidity, shares, supply);
-        if (liquidityDelta != 0) {
-            BalanceDelta delta = _modifyLiquidity(tickLower, tickUpper, -int256(liquidityDelta));
-            uint256 out0 = uint256(uint128(delta.amount0()));
-            uint256 out1 = uint256(uint128(delta.amount1()));
-            if (out0 != 0) poolManager.take(currency0, recipient, out0);
-            if (out1 != 0) poolManager.take(currency1, recipient, out1);
-            amount0 += out0;
-            amount1 += out1;
-        }
-        return abi.encode(amount0, amount1);
-    }
-
-    /// @dev Takes the whole position, with the fees it earned, into the vault.
-    function _onRemove() internal returns (bytes memory) {
-        uint128 liquidity = positionLiquidity();
-        if (liquidity != 0) {
-            BalanceDelta removed = _modifyLiquidity(tickLower, tickUpper, -int256(uint256(liquidity)));
-            _resolve(currency0, removed.amount0());
-            _resolve(currency1, removed.amount1());
-        }
-        return "";
-    }
-
-    /// @dev Puts as much of the vault's two balances as the pool's price allows into the current range.
-    function _onAdd() internal returns (bytes memory) {
-        (uint256 idle0, uint256 idle1) = idleBalances();
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        uint128 liquidity = RebalanceLib.liquidityForAmounts(sqrtPriceX96, tickLower, tickUpper, idle0, idle1);
-        if (liquidity != 0) {
-            BalanceDelta added = _modifyLiquidity(tickLower, tickUpper, int256(uint256(liquidity)));
-            _resolve(currency0, added.amount0());
-            _resolve(currency1, added.amount1());
-        }
-        return abi.encode(sqrtPriceX96, liquidity);
-    }
-
-    //------------//
-    // Internals  //
-    //------------//
-
-    function _modifyLiquidity(int24 lower, int24 upper, int256 liquidityDelta) internal returns (BalanceDelta delta) {
-        (delta,) =
-            poolManager.modifyLiquidity(poolKey(), ModifyLiquidityParams(lower, upper, liquidityDelta, bytes32(0)), "");
-    }
-
-    /// @dev Moves the position's accrued fees to the idle balances, so they are shared at the supply
-    /// that earned them.
-    function _collectFees() internal {
-        BalanceDelta fees = _modifyLiquidity(tickLower, tickUpper, 0);
-        _resolve(currency0, fees.amount0());
-        _resolve(currency1, fees.amount1());
-    }
-
-    /// @dev Closes this contract's delta in `currency`: takes what the PoolManager owes it, pays what it owes.
-    function _resolve(Currency currency, int256 delta) internal {
-        if (delta > 0) {
-            poolManager.take(currency, address(this), uint256(delta));
-        } else if (delta < 0) {
-            poolManager.sync(currency);
-            currency.transfer(address(poolManager), uint256(-delta));
-            poolManager.settle();
-        }
-    }
-
-    /// @dev Pays this contract's debt in `currency` with `payer`'s tokens.
-    function _settleFrom(Currency currency, address payer, uint256 amount) internal {
-        if (amount == 0) return;
-        poolManager.sync(currency);
-        IERC20(Currency.unwrap(currency)).safeTransferFrom(payer, address(poolManager), amount);
-        poolManager.settle();
+        return PositionLib.callback(_position, poolManager, poolKey(), totalSupply(), data);
     }
 }

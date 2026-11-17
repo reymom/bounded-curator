@@ -88,6 +88,10 @@ interface ICuratedVault {
         uint256 swapFloor;
     }
 
+    /// @notice The deposit that starts a vault is smaller than the minimum.
+    error FirstDepositTooSmall();
+    /// @notice A deposit would take more than the caller's maximum of either currency.
+    error MaxAmountExceeded(uint256 amount0, uint256 amount1);
     /// @notice A venue delivered less than the floor.
     error SwapShortfall(uint256 received, uint256 floor);
     /// @notice A venue swap took more of the sold token than was sent to it.

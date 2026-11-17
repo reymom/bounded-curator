@@ -154,18 +154,75 @@ contract CuratedVaultHookTest is VaultSetup {
         assertEq(hook.balanceOf(alice), shares - hook.MINIMUM_SHARES());
         assertEq(hook.positionLiquidity(), shares);
 
-        // What was sent is the supply's: the next deposit adds to it pro rata, and alice takes
-        // her part of it out.
+        // What was sent is in the vault's balance and in nobody's shares: the next deposit pays
+        // nothing towards it and alice takes none of it out.
         vm.prank(bob);
         hook.deposit(shares, type(uint256).max, type(uint256).max, bob);
         (uint256 idle0, uint256 idle1) = hook.idleBalances();
-        assertEq(idle0, 2);
-        assertEq(idle1, 2);
+        assertEq(idle0 + idle1, 0);
         uint256 held = hook.balanceOf(alice);
         vm.prank(alice);
         (uint256 out0, uint256 out1) = hook.withdraw(held, 0, 0, alice);
         assertGt(out0, 0);
         assertGt(out1, 0);
+        (uint256 balance0, uint256 balance1) = _balances(address(hook));
+        assertEq(balance0, 1);
+        assertEq(balance1, 1);
+    }
+
+    /// @dev Leaves the vault with `kept` shares besides the locked ones, backed by dust.
+    function _dustSupply(uint256 kept) internal {
+        vm.startPrank(bob);
+        hook.deposit(1e6, type(uint256).max, type(uint256).max, bob);
+        hook.withdraw(hook.balanceOf(bob) - kept, 0, 0, bob);
+        vm.stopPrank();
+        assertEq(hook.totalSupply(), hook.MINIMUM_SHARES() + kept);
+    }
+
+    /// @dev An ordinary deposit of about 18,000 "USDC" and 10 "WETH" costs about that.
+    function _assertOrdinaryDepositCostsWhatItShould() internal {
+        uint256 shares = _liquidityFor(18_000e6, 10 ether);
+        vm.prank(alice);
+        (uint256 paid0, uint256 paid1) = hook.deposit(shares, 20_000e6, 11 ether, alice);
+        assertApproxEqRel(paid0, 18_000e6, 3e16);
+        assertApproxEqRel(paid1, 10 ether, 1e15);
+    }
+
+    /// @dev A supply of dust and one "USDC" sent to the vault made every share cost a thousandth
+    /// of that "USDC" and no deposit affordable. What is sent to the vault prices nothing.
+    function test_deposit_dustSupplyAndTokensSentDoNotPriceOutTheNextDeposit() public {
+        _dustSupply(0);
+        vm.prank(bob);
+        IERC20(Currency.unwrap(currency0)).transfer(address(hook), 1e6);
+        _assertOrdinaryDepositCostsWhatItShould();
+    }
+
+    function test_deposit_dustSupplyWithAShareKeptAndTokensSent() public {
+        _dustSupply(1);
+        vm.prank(bob);
+        IERC20(Currency.unwrap(currency0)).transfer(address(hook), 1e6);
+        _assertOrdinaryDepositCostsWhatItShould();
+    }
+
+    /// @dev The other way to hand the vault tokens is through the pool, as fees of its position.
+    /// Those are the supply's, and when the supply is only the locked shares the next deposit
+    /// starts the vault over and takes them with it.
+    function test_deposit_lockedSharesAndADonationThroughThePoolStartOver() public {
+        _dustSupply(0);
+        donateRouter.donate(poolKey, 1e6, 0, "");
+
+        uint256 shares = _liquidityFor(18_000e6, 10 ether);
+        vm.prank(alice);
+        (uint256 paid0, uint256 paid1) = hook.deposit(shares, 20_000e6, 11 ether, alice);
+        assertApproxEqRel(paid0, 18_000e6, 3e16);
+        assertApproxEqRel(paid1, 10 ether, 1e15);
+        assertEq(hook.balanceOf(alice), shares);
+
+        uint256 held = hook.balanceOf(alice);
+        vm.prank(alice);
+        (uint256 out0, uint256 out1) = hook.withdraw(held, 0, 0, alice);
+        assertGe(out0 + 1e6 / 1000, paid0);
+        assertApproxEqAbs(out1, paid1, 1e6);
     }
 
     function test_deposit_secondIsProRata() public {

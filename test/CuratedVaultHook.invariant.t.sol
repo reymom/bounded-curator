@@ -40,6 +40,8 @@ contract VaultHandler is Test {
     uint256 public valueViolations;
     uint256 public depositViolations;
     uint256 public donations;
+    uint256 public donated0;
+    uint256 public donated1;
     uint256 public worstLoss;
     MockVenue public immutable venue;
     uint256 public immutable lossCeilingBps;
@@ -92,7 +94,10 @@ contract VaultHandler is Test {
     /// @dev Tokens sent straight to the vault, by anyone.
     function donate(bool zero, uint256 amount) external {
         IERC20 token = IERC20(Currency.unwrap(zero ? hook.currency0() : hook.currency1()));
-        token.transfer(address(hook), bound(amount, 1, 1e9));
+        amount = bound(amount, 1, 1e9);
+        token.transfer(address(hook), amount);
+        if (zero) donated0 += amount;
+        else donated1 += amount;
         ++donations;
     }
 
@@ -290,6 +295,14 @@ contract CuratedVaultHookInvariantTest is VaultSetup {
     /// @dev No deposit took liquidity out of the position or minted shares for nothing.
     function invariant_depositsPayForTheirShares() public view {
         assertEq(handler.depositViolations(), 0, "a deposit removed liquidity or paid nothing");
+    }
+
+    /// @dev The vault's account of its idle balances is its token balance less exactly what was
+    /// sent to it from outside: nothing it did went unbooked, and nothing sent to it was booked.
+    function invariant_idleAccountIsTheBalanceLessWhatWasSent() public view {
+        (uint256 idle0, uint256 idle1) = hook.idleBalances();
+        assertEq(idle0 + handler.donated0(), currency0.balanceOf(address(hook)));
+        assertEq(idle1 + handler.donated1(), currency1.balanceOf(address(hook)));
     }
 
     /// @dev What the run exercised, shown by `forge test -vv`.

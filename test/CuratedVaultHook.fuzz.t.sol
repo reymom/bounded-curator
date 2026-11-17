@@ -7,7 +7,7 @@ import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
-import {RebalanceLib} from "../src/libraries/RebalanceLib.sol";
+import {PositionLib} from "../src/libraries/PositionLib.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 
@@ -190,13 +190,13 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
         sqrtPriceX96 = uint160(bound(sqrtPriceX96, TickMath.MIN_SQRT_PRICE, TickMath.MAX_SQRT_PRICE - 1));
         liquidity = uint128(bound(liquidity, 0, uint128(type(int128).max)));
 
-        (uint256 amount0, uint256 amount1) = RebalanceLib.amountsForLiquidity(sqrtPriceX96, lower, upper, liquidity);
+        (uint256 amount0, uint256 amount1) = PositionLib.amountsForLiquidity(sqrtPriceX96, lower, upper, liquidity);
 
         uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
         uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
         if (sqrtPriceX96 <= sqrtLower) assertEq(amount1, 0);
         if (sqrtPriceX96 >= sqrtUpper) assertEq(amount0, 0);
-        assertLe(RebalanceLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1), liquidity);
+        assertLe(PositionLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1), liquidity);
     }
 
     /// @dev The periphery's arithmetic, which reverts when either side alone exceeds 128 bits.
@@ -226,7 +226,7 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
             ? uint160(bound(sqrtPriceX96, sqrtUpper - 2, sqrtUpper))
             : uint160(bound(sqrtPriceX96, TickMath.MIN_SQRT_PRICE, TickMath.MAX_SQRT_PRICE - 1));
 
-        uint128 liquidity = RebalanceLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1);
+        uint128 liquidity = PositionLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1);
         assertLe(liquidity, uint128(type(int128).max));
 
         try this.peripheryLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, amount0, amount1) returns (uint128 expected) {
@@ -234,7 +234,7 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
         } catch {}
 
         // What it costs is never more than what was offered.
-        (uint256 cost0, uint256 cost1) = RebalanceLib.amountsForLiquidity(sqrtPriceX96, lower, upper, liquidity);
+        (uint256 cost0, uint256 cost1) = PositionLib.amountsForLiquidity(sqrtPriceX96, lower, upper, liquidity);
         assertLe(cost0, amount0);
         assertLe(cost1, amount1);
     }
