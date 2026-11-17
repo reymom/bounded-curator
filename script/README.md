@@ -1,5 +1,10 @@
 # Scripts
 
+## `demo/`
+
+The vault in three scenes on forks of mainnet, printed as text: `./script/demo/run.sh`. See
+`demo/README.md`.
+
 ## `fetch_fixture.py`
 
 Captures Titan's state overrides for the block being built and writes a fixture for the fork tests.

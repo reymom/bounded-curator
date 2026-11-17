@@ -39,7 +39,8 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
     at a profit through liquidity a rebalance places at the pushed price, and the more the
     rebalance concentrates the more it pays: on the test vault (5 bps fee, range narrowed twelve
     times) a push of 10 bps paid, and 5 bps or less always lost. With a 5 bps pool the bound is at
-    most 5 bps, so an intent often needs the pool traded to the reference in the same transaction.
+    most 5 bps, so an intent often needs the pool traded to the reference in the same transaction:
+    `RebalanceHelper` below does that.
   - The inventory swap: after removing liquidity the hook sells the signed amount to the venue
     behind the reference that quotes that exact size best, by calling the venue directly. If that
     venue reverts, delivers short or leaves the pool's price out of bounds, its fill is undone
@@ -75,6 +76,16 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
   The venues, the quorum, the tolerance and the gas cap are constructor arguments. The contract has
   no owner and no function that changes them: another venue set is another reference, and a vault
   for it is another vault.
+- `src/periphery/RebalanceHelper.sol`: for whoever submits an intent while the pool rests a few
+  basis points off the reference, where arbitrage no longer pays and the vault does not yet
+  rebalance. In one transaction it reads the reference, swaps on the pool through the PoolManager
+  with a price limit derived from it (the reference itself, or a chosen number of basis points
+  from it on the pool's side) and an input capped by the caller, then calls `rebalance`. The
+  caller pays for the trade and keeps what it buys. The helper has no role in the vault: the vault
+  reads the reference and the pool again and applies every check, and a refusal reverts the trade
+  with it. The price limit lies between the pool's price and the reference, so the helper cannot
+  trade the pool away from the reference.
+- `script/demo/`: the vault in three scenes on forks of mainnet, printed as text (see "Demo" below).
 - `script/Deploy.s.sol`: deploys reference, hook and pool on a local fork (see `script/README.md`).
 - `script/scan_mined_state.py`: which venues quote on mined blocks and whether the reference forms,
   by plain `eth_call`; results of two scans in `script/scans/`.
@@ -114,6 +125,17 @@ Tests:
   without the venues' state the rebalance is refused while swaps and withdrawals work. With a
   swap: it fills at the best venue at the quote, the curator's tolerance is clamped by the
   ceiling, and a venue that quotes best and under-delivers is passed over for a real one.
+- `test/RebalanceHelper.t.sol`: the helper on a local PoolManager: a pool 8 bps off either side (a
+  plain rebalance is refused, the helper's executes), a trade that stops inside the bound, the
+  caller's caps, and the vault's checks through it: an intent around a pushed price, a target that
+  leaves the pool pushed, a cap too small, a moved or missing reference, signature, deadline,
+  nonce and rate limit all refuse as they do without it, and the trade is undone. Fuzzed: the
+  price limit is never further from the reference than asked, and a call either reverts with the
+  vault's refusal and changes nothing or leaves the pool within the vault's bound and no further
+  from the reference than it was.
+- `test/RebalanceHelper.fork.t.sol`: the same on the mainnet fork, where the helper and the vault
+  both read the five venues in one transaction: the pool 8 bps off, with and without an inventory
+  swap; a pushed pool; a block without quotes.
 - `test/Deploy.fork.t.sol`: the deployment script on the fork.
 - `test/MinedState.fork.t.sol`: the reference and the hook on mined mainnet state, nothing
   overridden (see "Mined state" below): two blocks where the reference forms and a swapping
@@ -153,6 +175,18 @@ What was measured (`script/scans/`, nine venues, tolerance 50 bps, quorum 3):
   not show makers leaving; the count over the hour does.
 - Not measured: which updates a builder would land ahead of the hook's own transaction. Mined
   history holds the updates that landed for the transactions that were there.
+
+## Demo
+
+```
+./script/demo/run.sh
+```
+
+prints three scenes with the numbers of the run: an intent on the reference executing with its
+inventory sold to the best-quoting maker at or above the floor; a pushed pool price that the
+reference does not follow, the intents refused and the pool traded back; and the hour of 29 October
+2026 in which the makers stopped quoting, on mined state. Nothing is broadcast. What it needs and
+the cache it fills are in `script/demo/README.md`.
 
 ## Run
 
