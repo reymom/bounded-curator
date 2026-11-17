@@ -8,6 +8,9 @@ optimizer = true
 optimizer_runs = 200
 bytecode_hash = "none"
 fs_permissions = [{ access = "read", path = "test/fixtures/" }]
+# Mining the hook's CREATE2 salt hashes the creation code once per candidate. On a fork that can
+# take more gas than a mainnet block holds, depending on the bytecode.
+disable_block_gas_limit = true
 
 [fmt]
 line_length = 120
