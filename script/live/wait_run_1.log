@@ -1,0 +1,82 @@
+block 26434986 (Eureka (eurekabuilder.xy): no reading
+block 26434987 (✨ Quasar (quasar.win) ✨): no reading
+block 26434988 (bobTheBuilder.xyz): no reading
+block 26434989 (BuilderNet): no reading
+block 26434990 (Titan (titanbuilder.xyz)): no reading
+block 26434991 (Eureka (eurekabuilder.xy): no reading
+block 26434992 (✨ Quasar (quasar.win) ✨): no reading
+block 26434993 (Titan (titanbuilder.xyz)): no reading
+block 26434994 (Titan (titanbuilder.xyz)): no reading
+block 26434995 (✨ Quasar (quasar.win) ✨): no reading
+block 26434996 (Builder+ www.btcs.com/bu): no reading
+block 26434997 (Titan (titanbuilder.xyz)): no reading
+block 26434998 (Titan (titanbuilder.xyz)): no reading
+block 26434999 (Titan (titanbuilder.xyz)): no reading
+block 26435000 (Eureka (eurekabuilder.xy): no reading
+block 26435001 (Titan (titanbuilder.xyz)): no reading
+block 26435002 (Titan (titanbuilder.xyz)): no reading
+block 26435003 (Titan (titanbuilder.xyz)): no reading
+block 26435004 (Titan (titanbuilder.xyz)): no reading
+block 26435005 (؃�geth�go1.27.1�linux): no reading
+block 26435006 (Titan (titanbuilder.xyz)): no reading
+block 26435007 (✨ Quasar (quasar.win) ✨): no reading
+block 26435008 (Titan (titanbuilder.xyz)): no reading
+block 26435009 (Titan (titanbuilder.xyz)): no reading
+block 26435010 (Nethermind v2.2.2): no reading
+block 26435011 (Titan (titanbuilder.xyz)): no reading
+block 26435012 (Titan (titanbuilder.xyz)): no reading
+block 26435013 (✨ Quasar (quasar.win) ✨): no reading
+block 26435014 (BuilderNet): no reading
+block 26435015 (Titan (titanbuilder.xyz)): no reading
+block 26435016 (✨ Quasar (quasar.win) ✨): no reading
+block 26435017 (Eureka (eurekabuilder.xy): no reading
+block 26435018 (Eureka (eurekabuilder.xy): no reading
+block 26435019 (BuilderNet): no reading
+block 26435020 (Titan (titanbuilder.xyz)): no reading
+block 26435021 (Titan (titanbuilder.xyz)): no reading
+block 26435022 (Titan (titanbuilder.xyz)): no reading
+block 26435023 (Titan (titanbuilder.xyz)): no reading
+block 26435024 (؃�geth�go1.27.1�linux): no reading
+block 26435025 (Titan (titanbuilder.xyz)): no reading
+block 26435026 (BuilderNet): no reading
+block 26435027 (Eureka (eurekabuilder.xy): no reading
+block 26435028 (Nethermind v1.39.3): no reading
+block 26435029 (Eureka (eurekabuilder.xy): no reading
+block 26435030 (؃
+�geth�go1.27.3�linux): no reading
+block 26435031 (Titan (titanbuilder.xyz)): no reading
+block 26435032 (besu 26.11.0): no reading
+block 26435033 (؃�geth�go1.27.1�linux): no reading
+block 26435034 (Titan (titanbuilder.xyz)): no reading
+block 26435035 (✨ Quasar (quasar.win) ✨): no reading
+block 26435036 (Titan (titanbuilder.xyz)): no reading
+block 26435037 (Titan (titanbuilder.xyz)): no reading
+block 26435038 (Titan (titanbuilder.xyz)): no reading
+block 26435039 (✨ Quasar (quasar.win) ✨): no reading
+block 26435040 (؃�geth�go1.27.1�linux): no reading
+block 26435041 (Builder+ www.btcs.com/bu): no reading
+{"probe": "wait", "route": "titan-bundle", "tx": "0xc0e1771649b2c8212060065dc3530d1c3f9441eed84b36117f6f56c85c88817d", "status": 1, "block": 26435042, "tx_index": 58, "gas_used": 856288, "blocks_waited": 57, "builder_extra": "Titan (titanbuilder.xyz)"}
+block 26435043 (Titan (titanbuilder.xyz)): no reading
+block 26435044 (bobTheBuilder.xyz): no reading
+block 26435045 (Titan (titanbuilder.xyz)): no reading
+block 26435046 (Titan (titanbuilder.xyz)): no reading
+block 26435047 (Titan (titanbuilder.xyz)): no reading
+block 26435048 (Titan (titanbuilder.xyz)): no reading
+block 26435049 (Nethermind v2.2.2): no reading
+block 26435050 (BuilderNet): no reading
+block 26435051 (ethgas-fast-rpc docs.eth): no reading
+block 26435052 (Titan (titanbuilder.xyz)): no reading
+block 26435053 (Builder+ www.btcs.com/bu): no reading
+block 26435054 (✨ Quasar (quasar.win) ✨): no reading
+block 26435055 (Titan (titanbuilder.xyz)): no reading
+block 26435056 (✨ Quasar (quasar.win) ✨): no reading
+block 26435057 (✨ Quasar (quasar.win) ✨): no reading
+block 26435058 (✨ Quasar (quasar.win) ✨): no reading
+block 26435059 (Titan (titanbuilder.xyz)): no reading
+block 26435060 (Titan (titanbuilder.xyz)): no reading
+block 26435061 (Titan (titanbuilder.xyz)): no reading
+block 26435062 (Titan (titanbuilder.xyz)): no reading
+block 26435063 (✨ Quasar (quasar.win) ✨): no reading
+{"probe": "wait", "route": "titan-bundle", "tx": "0x7e09838386b8fd6c2ea04e5782bc805ef793b0540cd9c748c26ce85d683e3b11", "status": 1, "block": 26435064, "tx_index": 77, "gas_used": 579159, "blocks_waited": 22, "builder_extra": "Titan (titanbuilder.xyz)"}
+{"probe": "wait", "route": "titan-bundle", "tx": "0x64d0766bfa8c13ca9ff8d077b7db00d1ed5e30efbd05ef496cd52f0c2d290790", "status": 1, "block": 26435065, "tx_index": 499, "gas_used": 444724, "blocks_waited": 1, "builder_extra": "Titan (titanbuilder.xyz)"}
+successes 3; blocks waited since the last success: 0

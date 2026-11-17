@@ -111,7 +111,7 @@ def run(args):
     for k in range(args.n):
         route = "titan" if k % 2 == 0 else "public"
         raw = sh(["cast", "mktx", target, "probe()", "--rpc-url", PUBLIC_RPC, *ACCOUNT,
-                  "--gas-limit", "4000000", "--priority-gas-price", args.tip])
+                  "--gas-limit", "4000000", "--priority-gas-price", args.tip, "--gas-price", "1gwei"])
         tx = sh(["cast", "keccak", raw])        # Titan's RPC does not return the hash, so compute it
         try:
             rpc(TITAN_RPC if route == "titan" else PUBLIC_RPC, "eth_sendRawTransaction", [raw])
@@ -140,9 +140,103 @@ def run(args):
         time.sleep(args.gap)
 
 
+def bundle(args):
+    """Titan bundles of [LambdaClass router quoteV1, LiveProbe.probe()]: does a top-level call to the router bring the
+    makers' updates in for the transaction behind it? Retries block after block; a bundle that is not included costs
+    nothing."""
+    d = json.loads(DEPLOYMENT.read_text())
+    topic = sh(["cast", "keccak", PROBED])
+    names = d["venues"]
+    me = sh(["cast", "wallet", "address", *ACCOUNT])
+    landed = 0
+    for attempt in range(args.max_blocks):
+        nonce = int(rpc(PUBLIC_RPC, "eth_getTransactionCount", [me, "latest"]), 16)
+        head = int(rpc(PUBLIC_RPC, "eth_blockNumber", []), 16)
+        common = ["--rpc-url", PUBLIC_RPC, *ACCOUNT, "--priority-gas-price", args.tip, "--gas-price", "1gwei"]
+        raw1 = sh(["cast", "mktx", "0x4DdF368080CD7946db5b459aD591c350158175e1", "quoteV1(address,address,uint256)",
+                   WETH, USDC, str(10**18), "--gas-limit", "3000000", "--nonce", str(nonce), *common])
+        raw2 = sh(["cast", "mktx", d["LiveProbe"], "probe()", "--gas-limit", "4000000", "--nonce", str(nonce + 1),
+                   *common])
+        h1, h2 = sh(["cast", "keccak", raw1]), sh(["cast", "keccak", raw2])
+        target = head + 1
+        try:
+            rpc(TITAN_RPC, "eth_sendBundle", [{"txs": [raw1, raw2], "blockNumber": hex(target),
+                                               "revertingTxHashes": [h1]}])
+        except RuntimeError as e:
+            print(f"bundle for {target} not accepted: {e}", file=sys.stderr)
+            time.sleep(12)
+            continue
+        while int(rpc(PUBLIC_RPC, "eth_blockNumber", []), 16) < target:
+            time.sleep(2)
+        time.sleep(3)
+        r = rpc(PUBLIC_RPC, "eth_getTransactionReceipt", [h2])
+        if not r:
+            print(f"attempt {attempt}: not in block {target}")
+            continue
+        r1 = rpc(PUBLIC_RPC, "eth_getTransactionReceipt", [h1])
+        blk = rpc(PUBLIC_RPC, "eth_getBlockByNumber", [r["blockNumber"], False])
+        row = {"probe": "bundle", "route": "titan-bundle", "attempt": attempt, "tx": h2, "router_tx": h1,
+               "router_tx_status": int(r1["status"], 16) if r1 else None, "status": int(r["status"], 16),
+               "block": int(r["blockNumber"], 16), "tx_index": int(r["transactionIndex"], 16),
+               "gas_used": int(r["gasUsed"], 16) + (int(r1["gasUsed"], 16) if r1 else 0),
+               "builder_extra": bytes.fromhex(blk["extraData"][2:]).decode("utf-8", "replace")}
+        for lg in r["logs"]:
+            if lg["topics"][0] == topic:
+                w = [int(lg["data"][2 + 64 * i: 2 + 64 * (i + 1)], 16) for i in range(5)]
+                row.update(fresh=[names[i] for i in range(len(names)) if w[0] >> i & 1], formed=bool(w[1]),
+                           mid=w[2] / 1e18 * 1e12, venues_used=w[3])
+        with open(PROBES, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(json.dumps(row))
+        landed += 1
+        if landed >= args.n:
+            break
+
+
+def wait(args):
+    """How long until the reference forms for a transaction? Each block, a Titan bundle with one transaction that
+    calls PropAmmReference.read(), which reverts without a quorum; a reverting transaction is not allowed in the
+    bundle, so a failed attempt is never included and costs nothing. Records the blocks waited per success."""
+    d = json.loads(DEPLOYMENT.read_text())
+    me = sh(["cast", "wallet", "address", *ACCOUNT])
+    waited, successes = 0, 0
+    for attempt in range(args.max_blocks):
+        nonce = int(rpc(PUBLIC_RPC, "eth_getTransactionCount", [me, "latest"]), 16)
+        head = int(rpc(PUBLIC_RPC, "eth_blockNumber", []), 16)
+        raw = sh(["cast", "mktx", d["PropAmmReference"], "read()", "--gas-limit", "3000000", "--nonce", str(nonce),
+                  "--rpc-url", PUBLIC_RPC, *ACCOUNT, "--priority-gas-price", args.tip, "--gas-price", "1gwei"])
+        h = sh(["cast", "keccak", raw])
+        target = head + 1
+        try:
+            rpc(TITAN_RPC, "eth_sendBundle", [{"txs": [raw], "blockNumber": hex(target)}])
+        except RuntimeError as e:
+            print(f"bundle for {target} not accepted: {e}", file=sys.stderr)
+        while int(rpc(PUBLIC_RPC, "eth_blockNumber", []), 16) < target:
+            time.sleep(2)
+        time.sleep(3)
+        waited += 1
+        r = rpc(PUBLIC_RPC, "eth_getTransactionReceipt", [h])
+        blk = rpc(PUBLIC_RPC, "eth_getBlockByNumber", [hex(target), False])
+        builder = bytes.fromhex(blk["extraData"][2:]).decode("utf-8", "replace")[:24]
+        if r and int(r["status"], 16) == 1:
+            row = {"probe": "wait", "route": "titan-bundle", "tx": h, "status": 1, "block": target,
+                   "tx_index": int(r["transactionIndex"], 16), "gas_used": int(r["gasUsed"], 16),
+                   "blocks_waited": waited, "builder_extra": builder}
+            with open(PROBES, "a") as f:
+                f.write(json.dumps(row) + "\n")
+            print(json.dumps(row))
+            successes += 1
+            waited = 0
+            if successes >= args.n:
+                break
+        else:
+            print(f"block {target} ({builder}): no reading", flush=True)
+    print(f"successes {successes}; blocks waited since the last success: {waited}")
+
+
 def summary(_):
     rows = [json.loads(l) for l in open(PROBES)]
-    for probe, route in [(p, r) for p in ("direct", "router") for r in ("titan", "public")]:
+    for probe, route in [(p, r) for p in ("direct", "router") for r in ("titan", "public")] + [("bundle", "titan-bundle")]:
         rs = [r for r in rows if r["route"] == route and r.get("probe", "direct") == probe and r.get("status") == 1]
         if not rs:
             continue
@@ -168,5 +262,15 @@ if __name__ == "__main__":
     p.set_defaults(f=run)
     sub.add_parser("summary").set_defaults(f=summary)
     sub.add_parser("deploy-router").set_defaults(f=deploy_router)
+    b = sub.add_parser("bundle")
+    b.add_argument("--n", type=int, default=5, help="stop after this many bundles land")
+    b.add_argument("--max-blocks", type=int, default=60)
+    b.add_argument("--tip", default="0.3gwei")
+    b.set_defaults(f=bundle)
+    w = sub.add_parser("wait")
+    w.add_argument("--n", type=int, default=3, help="stop after this many readings land")
+    w.add_argument("--max-blocks", type=int, default=150)
+    w.add_argument("--tip", default="0.3gwei")
+    w.set_defaults(f=wait)
     a = ap.parse_args()
     a.f(a)
