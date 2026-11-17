@@ -9,6 +9,12 @@ contract MockToken {
         balanceOf[to] += amount;
     }
 
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
     function take(address from, uint256 amount) external {
         balanceOf[from] -= amount;
     }

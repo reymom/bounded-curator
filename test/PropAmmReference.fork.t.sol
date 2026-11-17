@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {console2} from "forge-std/Test.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
 import {IPropAMM} from "../src/interfaces/IPropAMM.sol";
+import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
 import {TitanFixture} from "./utils/TitanFixture.sol";
 
 interface IUniswapV3PoolSlot0 {
@@ -193,6 +194,56 @@ contract PropAmmReferenceForkTest is TitanFixture {
 
         assertEq(r.venuesUsed, 5);
         assertApproxEqRel(r.mid, fullMid, 2e14); // 2 bps
+    }
+
+    /// @dev The exact-size quote: which venues answer for 5 and for 20 WETH, the best, and the gas
+    /// of the read that returns it together with the mid.
+    function test_fork_fresh_exactSizeQuote() public {
+        _applyOverrides(fixture);
+
+        uint256 gasBefore = gasleft();
+        (bool ok, IPriceReference.Reading memory r, IPriceReference.Quote memory best) =
+            ref.tryReadWithQuote(WETH, 5 ether);
+        uint256 used = gasBefore - gasleft();
+        assertTrue(ok);
+        assertEq(r.mid, 1817050424);
+        console2.log("tryReadWithQuote(5 WETH) over 9 venues: gas, venues used, venues quoting the size");
+        console2.log("   ", used, r.venuesUsed, best.quotes);
+        console2.log("best USDC for 5 WETH, venue, 5 WETH at the mid:");
+        console2.log("   ", best.amountOut, best.venue, 5 * r.mid);
+        assertEq(best.quotes, 7);
+        // Within 2 bps of the mid.
+        assertApproxEqRel(best.amountOut, 5 * r.mid, 2e14);
+        assertLt(best.amountOut, 5 * r.mid);
+
+        (ok, r, best) = ref.tryReadWithQuote(WETH, 20 ether);
+        console2.log("20 WETH: venues quoting the size, best, at the mid:");
+        console2.log("   ", best.quotes, best.amountOut, 20 * r.mid);
+        assertGe(best.quotes, 3);
+
+        (ok, r, best) = ref.tryReadWithQuote(USDC, 9_000e6);
+        console2.log("9,000 USDC: venues quoting the size, best WETH, at the mid:");
+        console2.log("   ", best.quotes, best.amountOut, uint256(9_000e6) * 1e18 / r.mid);
+        assertGe(best.quotes, 3);
+    }
+
+    /// @dev The same read over the five cheapest venues.
+    function test_fork_fresh_exactSizeQuoteCheapSubset() public {
+        _applyOverrides(fixture);
+        address[] memory subset = new address[](5);
+        subset[0] = 0x77047Af6CD8f7f84d96A020a2833d24916b75FDE; // Stelaxis
+        subset[1] = 0x4367985A63063fc970b009c6E599e9225181f551; // Goliath
+        subset[2] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
+        subset[3] = 0x20861433D9119B866EEB398cb1ad46652A3cF953; // TaurusFi
+        subset[4] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
+        ref.setVenues(subset);
+
+        uint256 gasBefore = gasleft();
+        (bool ok,, IPriceReference.Quote memory best) = ref.tryReadWithQuote(WETH, 5 ether);
+        uint256 used = gasBefore - gasleft();
+        assertTrue(ok);
+        console2.log("tryReadWithQuote(5 WETH) over 5 venues: gas, venues quoting the size", used, best.quotes);
+        console2.log("best USDC for 5 WETH, venue:", best.amountOut, best.venue);
     }
 
     //--------------------------------------------------//

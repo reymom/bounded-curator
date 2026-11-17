@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
+import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
 import {MockToken} from "./mocks/MockToken.sol";
 import {MockVenue} from "./mocks/MockVenue.sol";
 
@@ -286,6 +287,123 @@ contract PropAmmReferenceTest is Test {
         base.mint(address(ref), 1 ether);
         quote.mint(address(ref), 1);
         assertEq(ref.read().venuesUsed, 3);
+    }
+
+    //--------------------//
+    // Exact-size quotes  //
+    //--------------------//
+
+    uint256 constant SIZE = 20 ether;
+
+    function _expectedOut(uint256 mid, uint256 amountIn) internal pure returns (uint256) {
+        // Selling base at a venue's bid, one basis point under its mid.
+        return amountIn * (mid - mid / 10_000) / 1e18;
+    }
+
+    function test_bestQuote_picksTheBestVenueForTheSize() public {
+        _deploy(_mids(PX, PX + 2e6, PX - 1e6));
+        (uint256 amountOut, address venue) = ref.bestQuote(address(base), address(quote), SIZE);
+
+        assertEq(venue, address(venues[1]));
+        assertEq(amountOut, _expectedOut(PX + 2e6, SIZE));
+        assertEq(amountOut, venues[1].quote(address(base), address(quote), SIZE));
+    }
+
+    function test_bestQuote_otherDirection() public {
+        _deploy(_mids(PX, PX + 2e6, PX - 1e6));
+        // Buying base with the quote token: the lowest ask gives the most.
+        uint256 amountIn = 36_000e6;
+        (uint256 amountOut, address venue) = ref.bestQuote(address(quote), address(base), amountIn);
+
+        assertEq(venue, address(venues[2]));
+        assertEq(amountOut, venues[2].quote(address(quote), address(base), amountIn));
+        assertApproxEqRel(amountOut, amountIn * 1e18 / (PX - 1e6), 2e14);
+    }
+
+    function test_bestQuote_ignoresAnOutliersBetterQuote() public {
+        // The fifth venue pays 3% more, and is an outlier on the 1-base read.
+        _deploy(_mids(PX, PX + 1e6, PX - 1e6, PX + 2e6, PX + _bps(PX, 300)));
+        (uint256 amountOut, address venue) = ref.bestQuote(address(base), address(quote), SIZE);
+
+        assertEq(venue, address(venues[3]));
+        assertEq(amountOut, _expectedOut(PX + 2e6, SIZE));
+    }
+
+    function test_bestQuote_skipsVenueThatDoesNotQuoteTheSize() public {
+        _deploy(_mids(PX, PX + 2e6, PX - 1e6));
+        // The best venue at one base unit has no depth for twenty.
+        venues[1].setSizeLimit(5 ether);
+        (uint256 amountOut, address venue) = ref.bestQuote(address(base), address(quote), SIZE);
+
+        assertEq(venue, address(venues[0]));
+        assertEq(amountOut, _expectedOut(PX, SIZE));
+
+        (bool ok,, IPriceReference.Quote memory best) = ref.tryReadWithQuote(address(base), SIZE);
+        assertTrue(ok);
+        assertEq(best.quotes, 2);
+    }
+
+    function test_bestQuote_dropsAQuoteFarAboveTheMid() public {
+        _deploy(_mids(PX, PX + 2e6, PX - 1e6));
+        // In line at one base unit, 2% above everyone for this size: not a price it would fill at.
+        venues[2].setSizeSkew(SIZE, 10_200);
+        (uint256 amountOut, address venue) = ref.bestQuote(address(base), address(quote), SIZE);
+
+        assertEq(venue, address(venues[1]));
+        assertEq(amountOut, _expectedOut(PX + 2e6, SIZE));
+    }
+
+    function test_bestQuote_revertsWithoutReferenceOrQuote() public {
+        _deploy(_mids(PX, PX + 1e6, PX - 1e6));
+
+        vm.expectRevert(PropAmmReference.InvalidPair.selector);
+        ref.bestQuote(address(base), address(base), SIZE);
+        vm.expectRevert(PropAmmReference.InvalidPair.selector);
+        ref.tryReadWithQuote(address(this), SIZE);
+
+        for (uint256 i; i < 3; ++i) {
+            venues[i].setSizeLimit(5 ether);
+        }
+        vm.expectRevert(PropAmmReference.NoQuote.selector);
+        ref.bestQuote(address(base), address(quote), SIZE);
+
+        venues[0].setMode(MockVenue.Mode.Revert);
+        vm.expectRevert(abi.encodeWithSelector(PropAmmReference.InsufficientVenues.selector, 2, 2, MIN_VENUES));
+        ref.bestQuote(address(base), address(quote), SIZE);
+
+        (bool ok, PropAmmReference.Reading memory r, IPriceReference.Quote memory best) =
+            ref.tryReadWithQuote(address(base), SIZE);
+        assertFalse(ok);
+        assertEq(r.venuesUsed, 2);
+        assertEq(best.venue, address(0));
+        assertEq(best.amountOut, 0);
+    }
+
+    function test_tryReadWithQuote_readingMatchesTryRead() public {
+        _deploy(_mids(PX, PX + 1e6, PX - 1e6, PX + 2e6, PX + _bps(PX, 300)));
+        (bool ok, PropAmmReference.Reading memory r, IPriceReference.Quote memory best) =
+            ref.tryReadWithQuote(address(base), SIZE);
+        (bool plainOk, PropAmmReference.Reading memory plain) = ref.tryRead();
+
+        assertTrue(ok && plainOk);
+        assertEq(r.mid, plain.mid);
+        assertEq(r.bestBid, plain.bestBid);
+        assertEq(r.bestAsk, plain.bestAsk);
+        assertEq(r.venuesUsed, 4);
+        assertEq(best.quotes, 4);
+    }
+
+    function testFuzz_bestQuote_isTheMaximumOverTheVenuesUsed(uint256[5] memory offsets, uint256 amountIn) public {
+        uint256[] memory m = new uint256[](5);
+        uint256 highest;
+        for (uint256 i; i < 5; ++i) {
+            m[i] = PX - _bps(PX, 20) + bound(offsets[i], 0, _bps(PX, 40));
+            if (m[i] > highest) highest = m[i];
+        }
+        _deploy(m);
+        amountIn = bound(amountIn, 1e12, 1e24);
+        (uint256 amountOut,) = ref.bestQuote(address(base), address(quote), amountIn);
+        assertEq(amountOut, _expectedOut(highest, amountIn));
     }
 
     //--------//

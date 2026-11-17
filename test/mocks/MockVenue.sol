@@ -16,7 +16,8 @@ contract MockVenue is IPropAMM {
         ReturnNothing,
         ReturnBomb,
         BurnGas,
-        Steal
+        Steal,
+        RevertAboveSize
     }
 
     address public immutable base;
@@ -68,6 +69,58 @@ contract MockVenue is IPropAMM {
         }
         if (m == Mode.Steal) MockToken(tokenIn).take(msg.sender, 1);
 
+        if (mode == Mode.RevertAboveSize && amountIn > sizeLimit) revert Inactive();
         amountOut = selling ? amountIn * bid / 1e18 : amountIn * 1e18 / ask;
+        // A different price for one exact size, in basis points of the normal answer.
+        if (amountIn == skewedSize) amountOut = amountOut * skewBps / 10_000;
+    }
+
+    uint256 public sizeLimit;
+    uint256 public skewedSize;
+    uint256 public skewBps;
+
+    function setSizeLimit(uint256 sizeLimit_) external {
+        mode = Mode.RevertAboveSize;
+        sizeLimit = sizeLimit_;
+    }
+
+    function setSizeSkew(uint256 size, uint256 bps) external {
+        skewedSize = size;
+        skewBps = bps;
+    }
+
+    /// @notice Share of the quoted amount a swap actually delivers, in basis points.
+    uint256 public deliverBps = 10_000;
+    bool public swapReverts;
+    address public reenterTarget;
+    bytes public reenterData;
+    bytes public reenterResult;
+
+    function setDeliverBps(uint256 deliverBps_) external {
+        deliverBps = deliverBps_;
+    }
+
+    function setSwapReverts(bool swapReverts_) external {
+        swapReverts = swapReverts_;
+    }
+
+    /// @dev During the next swaps, call `target` with `data` and keep what comes back.
+    function setReentry(address target, bytes calldata data) external {
+        reenterTarget = target;
+        reenterData = data;
+    }
+
+    /// @dev Pays from its own balance of `tokenOut`. Reports the full quote whatever it delivers,
+    /// and ignores `minAmountOut`: a venue that under-delivers does not police itself.
+    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256, address recipient, uint256)
+        external
+        returns (uint256 amountOut)
+    {
+        if (swapReverts) revert Inactive();
+        if (reenterTarget != address(0)) {
+            (, reenterResult) = reenterTarget.call(reenterData);
+        }
+        amountOut = tokenIn == base ? amountIn * bid / 1e18 : amountIn * 1e18 / ask;
+        MockToken(tokenOut).transfer(recipient, amountOut * deliverBps / 10_000);
     }
 }

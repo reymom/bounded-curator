@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPropAMM} from "./interfaces/IPropAMM.sol";
 import {IPriceReference} from "./interfaces/IPriceReference.sol";
 
@@ -22,6 +23,14 @@ interface IERC20Balance {
 /// gas-capped, a failed or malformed answer only drops that venue, and the token balances this
 /// contract holds are required not to fall across a read.
 contract PropAmmReference is IPriceReference {
+    /// @dev The two-sided answers of one read, sorted by mid.
+    struct Book {
+        uint256[] mids;
+        uint256[] bids;
+        uint256[] asks;
+        address[] venues;
+    }
+
     /// @notice Aggregation parameters, packed in one slot.
     /// @param maxDeviationBps Largest distance from the median, in basis points, a venue's mid may have.
     /// @param minVenues Smallest number of surviving venues that makes a reading.
@@ -67,6 +76,8 @@ contract PropAmmReference is IPriceReference {
     /// @param used Venues left after discarding outliers.
     /// @param required The configured `minVenues`.
     error InsufficientVenues(uint256 quoted, uint256 used, uint256 required);
+    /// @notice No venue behind the reference quoted the size asked.
+    error NoQuote();
     /// @notice A venue quote reduced a token balance held by this contract.
     error BalanceConsumed(address token);
 
@@ -103,8 +114,10 @@ contract PropAmmReference is IPriceReference {
 
     /// @notice Reads the reference, reverting `InsufficientVenues` when it does not exist in this block.
     function read() external returns (Reading memory reading) {
+        (uint256 baseBalance, uint256 quoteBalance) = _balances();
         uint256 quoted;
-        (reading, quoted) = _read();
+        (reading, quoted,) = _read();
+        _requireNotConsumed(baseBalance, quoteBalance);
         uint256 required = config.minVenues;
         if (reading.venuesUsed < required) revert InsufficientVenues(quoted, reading.venuesUsed, required);
     }
@@ -112,8 +125,46 @@ contract PropAmmReference is IPriceReference {
     /// @inheritdoc IPriceReference
     /// @dev `ok` is false when fewer than `minVenues` venues survived; `reading` then covers whatever did.
     function tryRead() external returns (bool ok, Reading memory reading) {
-        (reading,) = _read();
+        (uint256 baseBalance, uint256 quoteBalance) = _balances();
+        (reading,,) = _read();
+        _requireNotConsumed(baseBalance, quoteBalance);
         ok = reading.venuesUsed >= config.minVenues;
+    }
+
+    /// @inheritdoc IPriceReference
+    /// @dev Only venues that survived the outlier filter are asked for the size, and an answer worth
+    /// more than `maxDeviationBps` above the mid is not a quote.
+    function tryReadWithQuote(address tokenIn, uint256 amountIn)
+        external
+        returns (bool ok, Reading memory reading, Quote memory best)
+    {
+        if (tokenIn != base && tokenIn != quote) revert InvalidPair();
+        (uint256 baseBalance, uint256 quoteBalance) = _balances();
+        address[] memory survivors;
+        (reading,, survivors) = _read();
+        ok = reading.venuesUsed >= config.minVenues;
+        if (ok) best = _bestQuote(survivors, reading.mid, tokenIn, amountIn);
+        _requireNotConsumed(baseBalance, quoteBalance);
+    }
+
+    /// @notice The best exact-size quote for `amountIn` of `tokenIn`, and the venue that gave it.
+    /// @dev Reverts `InsufficientVenues` when there is no reference and `NoQuote` when no venue behind
+    /// it quotes the size.
+    function bestQuote(address tokenIn, address tokenOut, uint256 amountIn)
+        external
+        returns (uint256 amountOut, address venue)
+    {
+        if (!((tokenIn == base && tokenOut == quote) || (tokenIn == quote && tokenOut == base))) {
+            revert InvalidPair();
+        }
+        (uint256 baseBalance, uint256 quoteBalance) = _balances();
+        (Reading memory reading, uint256 quoted, address[] memory survivors) = _read();
+        uint256 required = config.minVenues;
+        if (reading.venuesUsed < required) revert InsufficientVenues(quoted, reading.venuesUsed, required);
+        Quote memory best = _bestQuote(survivors, reading.mid, tokenIn, amountIn);
+        _requireNotConsumed(baseBalance, quoteBalance);
+        if (best.venue == address(0)) revert NoQuote();
+        return (best.amountOut, best.venue);
     }
 
     /// @notice The two-sided quote of the configured venue at `index`, as prices.
@@ -170,19 +221,13 @@ contract PropAmmReference is IPriceReference {
     //------------//
 
     /// @dev Quotes every venue, keeps the two-sided answers sorted by mid, and aggregates the ones
-    /// within `maxDeviationBps` of their median. Never reverts on a venue's behaviour, except when a
-    /// venue takes tokens this contract holds.
-    function _read() internal returns (Reading memory reading, uint256 quoted) {
+    /// within `maxDeviationBps` of their median. Never reverts on a venue's behaviour.
+    /// `survivors` are the venues the reading used.
+    function _read() internal returns (Reading memory reading, uint256 quoted, address[] memory survivors) {
         Config memory cfg = config;
         address[] memory list = _venues;
         uint256 n = list.length;
-
-        uint256 baseBalance = IERC20Balance(base).balanceOf(address(this));
-        uint256 quoteBalance = IERC20Balance(quote).balanceOf(address(this));
-
-        uint256[] memory mids = new uint256[](n);
-        uint256[] memory bids = new uint256[](n);
-        uint256[] memory asks = new uint256[](n);
+        Book memory book = Book(new uint256[](n), new uint256[](n), new uint256[](n), new address[](n));
 
         for (uint256 i; i < n; ++i) {
             (bool ok, uint256 bid, uint256 ask) = _quoteVenue(list[i], cfg.venueGasLimit);
@@ -190,45 +235,81 @@ contract PropAmmReference is IPriceReference {
             // Insertion sort by mid. The list is at most MAX_VENUES long.
             uint256 mid = (bid + ask) / 2;
             uint256 j = quoted;
-            while (j != 0 && mids[j - 1] > mid) {
-                mids[j] = mids[j - 1];
-                bids[j] = bids[j - 1];
-                asks[j] = asks[j - 1];
+            while (j != 0 && book.mids[j - 1] > mid) {
+                book.mids[j] = book.mids[j - 1];
+                book.bids[j] = book.bids[j - 1];
+                book.asks[j] = book.asks[j - 1];
+                book.venues[j] = book.venues[j - 1];
                 --j;
             }
-            mids[j] = mid;
-            bids[j] = bid;
-            asks[j] = ask;
+            book.mids[j] = mid;
+            book.bids[j] = bid;
+            book.asks[j] = ask;
+            book.venues[j] = list[i];
             ++quoted;
         }
+        if (quoted == 0) return (reading, 0, survivors);
 
-        // A zero balance cannot fall, so the second pair of calls is only paid when something is held.
+        // Survivors are a contiguous run [lo, hi) of the sorted mids around the median. With an even
+        // count the median lies between the two middle mids and both can be out of tolerance, which
+        // leaves the run empty.
+        uint256 median = _median(book.mids, 0, quoted);
+        uint256 tolerance = median * cfg.maxDeviationBps / BPS;
+        uint256 lo;
+        while (lo < quoted && book.mids[lo] < median && median - book.mids[lo] > tolerance) ++lo;
+        uint256 hi = quoted;
+        while (hi > lo && book.mids[hi - 1] > median && book.mids[hi - 1] - median > tolerance) --hi;
+        if (hi == lo) return (reading, quoted, survivors);
+
+        reading.venuesUsed = hi - lo;
+        reading.mid = _median(book.mids, lo, hi);
+        reading.bestAsk = type(uint256).max;
+        survivors = new address[](hi - lo);
+        for (uint256 i = lo; i < hi; ++i) {
+            if (book.bids[i] > reading.bestBid) reading.bestBid = book.bids[i];
+            if (book.asks[i] < reading.bestAsk) reading.bestAsk = book.asks[i];
+            survivors[i - lo] = book.venues[i];
+        }
+    }
+
+    /// @dev Asks each of `list` for `amountIn` of `tokenIn` and keeps the largest answer. An answer
+    /// worth more than the mid plus `maxDeviationBps` is dropped: no venue pays that much above the
+    /// price it just quoted, and a floor built on it would never fill.
+    function _bestQuote(address[] memory list, uint256 mid, address tokenIn, uint256 amountIn)
+        private
+        returns (Quote memory best)
+    {
+        if (amountIn == 0 || amountIn > MAX_AMOUNT) return best;
+        Config memory cfg = config;
+        bool selling = tokenIn == base;
+        address tokenOut = selling ? quote : base;
+        // `amountIn` at the mid, raised by the tolerance. `mid` is at most 2^128 * 1e18, by `_quoteVenue`.
+        uint256 atMid = selling ? Math.mulDiv(amountIn, mid, PRICE_SCALE) : Math.mulDiv(amountIn, PRICE_SCALE, mid);
+        uint256 ceiling = atMid + atMid * cfg.maxDeviationBps / BPS;
+
+        for (uint256 i; i < list.length; ++i) {
+            (bool success, uint256 amountOut) = _quote(list[i], tokenIn, tokenOut, amountIn, cfg.venueGasLimit);
+            if (!success || amountOut == 0 || amountOut > ceiling) continue;
+            ++best.quotes;
+            if (amountOut > best.amountOut) {
+                best.amountOut = amountOut;
+                best.venue = list[i];
+            }
+        }
+    }
+
+    function _balances() private view returns (uint256 baseBalance, uint256 quoteBalance) {
+        baseBalance = IERC20Balance(base).balanceOf(address(this));
+        quoteBalance = IERC20Balance(quote).balanceOf(address(this));
+    }
+
+    /// @dev A zero balance cannot fall, so the second pair of calls is only paid when something is held.
+    function _requireNotConsumed(uint256 baseBalance, uint256 quoteBalance) private view {
         if (baseBalance != 0) {
             if (IERC20Balance(base).balanceOf(address(this)) < baseBalance) revert BalanceConsumed(base);
         }
         if (quoteBalance != 0) {
             if (IERC20Balance(quote).balanceOf(address(this)) < quoteBalance) revert BalanceConsumed(quote);
-        }
-
-        if (quoted == 0) return (reading, 0);
-
-        // Survivors are a contiguous run [lo, hi) of the sorted mids around the median. With an even
-        // count the median lies between the two middle mids and both can be out of tolerance, which
-        // leaves the run empty.
-        uint256 median = _median(mids, 0, quoted);
-        uint256 tolerance = median * cfg.maxDeviationBps / BPS;
-        uint256 lo;
-        while (lo < quoted && mids[lo] < median && median - mids[lo] > tolerance) ++lo;
-        uint256 hi = quoted;
-        while (hi > lo && mids[hi - 1] > median && mids[hi - 1] - median > tolerance) --hi;
-        if (hi == lo) return (reading, quoted);
-
-        reading.venuesUsed = hi - lo;
-        reading.mid = _median(mids, lo, hi);
-        reading.bestAsk = type(uint256).max;
-        for (uint256 i = lo; i < hi; ++i) {
-            if (bids[i] > reading.bestBid) reading.bestBid = bids[i];
-            if (asks[i] < reading.bestAsk) reading.bestAsk = asks[i];
         }
     }
 
