@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {Test, console2} from "forge-std/Test.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -17,7 +18,8 @@ import {MockReference} from "./mocks/MockReference.sol";
 import {MockVenue} from "./mocks/MockVenue.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 
-/// @notice Random depositors, traders, a curator who signs anything and a reference that moves and disappears.
+/// @notice Random depositors, traders, donors, a curator who signs anything and a reference that
+/// moves and disappears.
 contract VaultHandler is Test {
     using StateLibrary for IPoolManager;
 
@@ -36,6 +38,8 @@ contract VaultHandler is Test {
     uint256 public refusals;
     uint256 public swapsInRebalances;
     uint256 public valueViolations;
+    uint256 public depositViolations;
+    uint256 public donations;
     uint256 public worstLoss;
     MockVenue public immutable venue;
     uint256 public immutable lossCeilingBps;
@@ -66,12 +70,35 @@ contract VaultHandler is Test {
         return actors.length;
     }
 
+    /// @dev One time in eight the shares are the ones whose pro rata liquidity sits at the top of
+    /// 256 bits, which nobody can pay for.
     function deposit(uint256 actorSeed, uint256 shares) external {
         address actor = actors[actorSeed % actors.length];
-        shares = bound(shares, 1, hook.totalSupply());
+        uint256 supply = hook.totalSupply();
+        uint128 liquidity = hook.positionLiquidity();
+        shares = bound(shares, 1, supply);
+        if ((actorSeed >> 8) % 8 == 0 && liquidity > supply) {
+            shares = FullMath.mulDiv(type(uint256).max - (shares % 2 ** 127), supply, liquidity);
+        }
+        (uint256 before0, uint256 before1) = _balances(actor);
         vm.prank(actor);
         hook.deposit(shares, type(uint256).max, type(uint256).max, actor);
         ++deposits;
+
+        (uint256 after0, uint256 after1) = _balances(actor);
+        if (hook.positionLiquidity() < liquidity || (after0 == before0 && after1 == before1)) ++depositViolations;
+    }
+
+    /// @dev Tokens sent straight to the vault, by anyone.
+    function donate(bool zero, uint256 amount) external {
+        IERC20 token = IERC20(Currency.unwrap(zero ? hook.currency0() : hook.currency1()));
+        token.transfer(address(hook), bound(amount, 1, 1e9));
+        ++donations;
+    }
+
+    function _balances(address account) internal view returns (uint256 balance0, uint256 balance1) {
+        balance0 = hook.currency0().balanceOf(account);
+        balance1 = hook.currency1().balanceOf(account);
     }
 
     function withdraw(uint256 actorSeed, uint256 shares) external {
@@ -260,10 +287,16 @@ contract CuratedVaultHookInvariantTest is VaultSetup {
         assertEq(handler.valueViolations(), 0, "a rebalance lost more than the ceiling");
     }
 
+    /// @dev No deposit took liquidity out of the position or minted shares for nothing.
+    function invariant_depositsPayForTheirShares() public view {
+        assertEq(handler.depositViolations(), 0, "a deposit removed liquidity or paid nothing");
+    }
+
     /// @dev What the run exercised, shown by `forge test -vv`.
     function afterInvariant() public view {
         console2.log("deposits, withdrawals, swaps:", handler.deposits(), handler.withdrawals(), handler.swaps());
         console2.log("rebalances executed, refused:", handler.rebalances(), handler.refusals());
+        console2.log("donations:", handler.donations());
         console2.log("of which with an inventory swap:", handler.swapsInRebalances());
     }
 }
