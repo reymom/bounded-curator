@@ -68,7 +68,7 @@ contract Deploy is Script {
             minRangeWidth: int24(int256(vm.envOr("MIN_RANGE_WIDTH", uint256(100)))),
             maxRebalancesPerBlock: uint32(vm.envOr("MAX_REBALANCES_PER_BLOCK", uint256(1))),
             deviationCeilingBps: uint16(vm.envOr("DEVIATION_CEILING_BPS", uint256(30))),
-            poolDeviationCeilingBps: uint16(vm.envOr("POOL_DEVIATION_CEILING_BPS", uint256(30))),
+            poolDeviationCeilingBps: uint16(vm.envOr("POOL_DEVIATION_CEILING_BPS", uint256(5))),
             insideMarginBps: uint16(vm.envOr("INSIDE_MARGIN_BPS", uint256(20))),
             shortfallCeilingBps: uint16(vm.envOr("SHORTFALL_CEILING_BPS", uint256(10))),
             swapLossCeilingBps: uint16(vm.envOr("SWAP_LOSS_CEILING_BPS", uint256(30))),

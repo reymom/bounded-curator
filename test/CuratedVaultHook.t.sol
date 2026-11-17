@@ -250,6 +250,8 @@ contract CuratedVaultHookTest is VaultSetup {
     }
 
     function test_deposit_liquidityBeyondInt128Reverts() public {
+        _useWidePoolBound();
+        _deployVault(false);
         _seedAndConcentrate();
         uint256 supply = hook.totalSupply();
         uint256 liquidity = hook.positionLiquidity();
@@ -450,7 +452,7 @@ contract CuratedVaultHookTest is VaultSetup {
         ICuratedVault.RebalanceIntent memory fresh = _intent(_refTick(newMid), 50);
         _rebalanceExpecting(fresh, ICuratedVault.Refusal.PoolOffReference);
 
-        _movePool(_refTick(newMid));
+        _movePoolToMid(newMid);
         hook.rebalance(fresh, _sign(fresh));
         assertEq(hook.tickLower(), _refTick(newMid) - 50);
     }
@@ -766,7 +768,7 @@ contract CuratedVaultHookTest is VaultSetup {
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: 1,
             deviationCeilingBps: 0,
-            poolDeviationCeilingBps: 30,
+            poolDeviationCeilingBps: 5,
             insideMarginBps: 20,
             shortfallCeilingBps: 10,
             swapLossCeilingBps: 30,
@@ -776,7 +778,20 @@ contract CuratedVaultHookTest is VaultSetup {
         vm.expectRevert(CuratedVaultHook.InvalidCaps.selector);
         new CuratedVaultHook{salt: salt}(params);
 
+        // The bound on the pool's price: no larger than the pool's fee (5 bps here), nor than
+        // the margin of an `Inside` range.
         params.deviationCeilingBps = 30;
+        params.poolDeviationCeilingBps = 6;
+        salt = _mineSalt(params);
+        vm.expectRevert(CuratedVaultHook.InvalidCaps.selector);
+        new CuratedVaultHook{salt: salt}(params);
+
+        (params.fee, params.poolDeviationCeilingBps, params.insideMarginBps) = (3000, 30, 29);
+        salt = _mineSalt(params);
+        vm.expectRevert(CuratedVaultHook.InvalidCaps.selector);
+        new CuratedVaultHook{salt: salt}(params);
+
+        (params.fee, params.poolDeviationCeilingBps, params.insideMarginBps) = (FEE, 5, 20);
         params.currency1 = Currency.wrap(makeAddr("another token"));
         salt = _mineSalt(params);
         vm.expectRevert(CuratedVaultHook.ReferencePairMismatch.selector);
@@ -876,7 +891,7 @@ contract CuratedVaultHookTest is VaultSetup {
         _rebalanceExpecting(intent, ICuratedVault.Refusal.PoolOffReference);
 
         // It executes once the pool has been traded back to the reference.
-        _movePool(_refTick(MID));
+        _movePoolToMid(MID);
         hook.rebalance(intent, _sign(intent));
         assertEq(hook.tickLower(), _refTick(MID) - 50);
         assertGt(hook.positionLiquidity(), 0);
@@ -917,6 +932,59 @@ contract CuratedVaultHookTest is VaultSetup {
         assertGt(end0 + FullMath.mulDiv(end1, MID, 1e18), vault0 + FullMath.mulDiv(vault1, MID, 1e18));
     }
 
+    /// @dev The pool's price `hundredths` hundredths of a basis point above or below the reference.
+    function _besideReference(bool above, uint256 hundredths) internal view returns (uint160) {
+        uint256 refSqrt = hook.referenceSqrtPriceX96(MID);
+        return uint160(refSqrt * (above ? 2_000_000 + hundredths : 2_000_000 - hundredths) / 2_000_000);
+    }
+
+    /// @dev What a push of the pool's price, an honest narrowing rebalance at the pushed price and
+    /// a trade back to `back` leave the pusher with, valued at the reference.
+    function _pushNarrowAndReturn(bool above, uint256 push, uint256 back) internal returns (int256 pnl) {
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 50);
+        bytes memory signature = _sign(intent);
+        (uint256 before0, uint256 before1) = _balances(address(this));
+
+        _movePoolTo(_besideReference(above, push));
+        hook.rebalance(intent, signature);
+        _movePoolTo(_besideReference(above, back));
+
+        (uint256 after0, uint256 after1) = _balances(address(this));
+        pnl =
+            int256(after0 + FullMath.mulDiv(after1, MID, 1e18)) - int256(before0 + FullMath.mulDiv(before1, MID, 1e18));
+    }
+
+    /// @dev The curator narrows the range twelve times over. Somebody pushes the pool's price
+    /// first, as far as the deployment lets a rebalance happen, and trades back through the
+    /// narrow range afterwards. With the bound at the pool's fee, every way of doing that loses:
+    /// nothing placed within the fee of the reference can be bought back for more than the fee.
+    function test_pushedPool_pushInsideTheBoundAroundANarrowingLoses() public {
+        _seed(alice);
+        uint256 snapshot = vm.snapshotState();
+        uint256 ceiling = uint256(POOL_DEVIATION_CEILING_BPS) * 100;
+
+        for (uint256 push = ceiling; push >= 100; push -= 100) {
+            for (uint256 back; back < push; back += 100) {
+                for (uint256 side; side < 2; ++side) {
+                    vm.revertToState(snapshot);
+                    assertLt(_pushNarrowAndReturn(side == 0, push - 1, back), 0, "the push paid");
+                }
+            }
+        }
+    }
+
+    /// @dev Twice the fee from the reference, the same trade paid at this concentration, and three
+    /// and six times the fee it paid well. All of them are refused now.
+    function test_pushedPool_pushBeyondTheFeeIsRefused() public {
+        _seed(alice);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 50);
+        uint256 fee = uint256(FEE) / 100;
+        for (uint256 multiple = 2; multiple <= 6; multiple += 2) {
+            _movePoolTo(_besideReference(multiple % 4 == 0, fee * multiple * 100));
+            _rebalanceExpecting(intent, ICuratedVault.Refusal.PoolOffReference);
+        }
+    }
+
     /// @dev Nothing is locked by the bound: with the position out of range the pool has no
     /// liquidity where its price is, and moving the price back costs nothing.
     function test_pushedPool_tradingBackToTheReferenceIsFreeOutsideTheRange() public {
@@ -936,6 +1004,8 @@ contract CuratedVaultHookTest is VaultSetup {
     /// @dev A pool price one unit under the top of the new range: currency0 alone would buy more
     /// liquidity than a pool can hold, while currency1 bounds it as always.
     function test_pushedPool_priceAtTheEdgeOfTheNewRangeDoesNotBlockIt() public {
+        _useWidePoolBound();
+        _deployVault(false);
         _seed(alice);
         int24 centre = _refTick(MID);
         ref.setMid(_midAtTick(centre + 5));
@@ -943,7 +1013,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
         uint160 edge = TickMath.getSqrtPriceAtTick(intent.tickUpper) - 1;
         swapRouter.swap(poolKey, SwapParams(false, -int256(1e30), edge), PoolSwapTest.TestSettings(false, false), "");
-        assertLe(_poolDeviationBps(), POOL_DEVIATION_CEILING_BPS);
+        assertLe(_poolDeviationBps(), poolDeviationCeilingBps);
 
         hook.rebalance(intent, _sign(intent));
         assertEq(hook.tickUpper(), intent.tickUpper);

@@ -227,7 +227,7 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
 
         // Traded back to the reference, the same intent executes.
-        _movePool(_refTick(FIXTURE_MID));
+        _movePoolToMid(FIXTURE_MID);
         (executed,) = hook.tryRebalance(followsReference, signature);
         assertTrue(executed);
         assertEq(hook.tickLower(), _refTick(FIXTURE_MID) - 50);

@@ -34,12 +34,18 @@ abstract contract VaultSetup is Test, Deployers {
     int24 internal constant MIN_RANGE_WIDTH = 100;
     uint32 internal constant MAX_REBALANCES_PER_BLOCK = 1;
     uint16 internal constant DEVIATION_CEILING_BPS = 30;
-    uint16 internal constant POOL_DEVIATION_CEILING_BPS = 30;
+    // The pool's fee, 5 bps: the most the deployment accepts.
+    uint16 internal constant POOL_DEVIATION_CEILING_BPS = 5;
     uint16 internal constant INSIDE_MARGIN_BPS = 20;
     uint16 internal constant SHORTFALL_CEILING_BPS = 10;
     uint16 internal constant SWAP_LOSS_CEILING_BPS = 30;
     uint8 internal constant MIN_SWAP_QUOTES = 2;
     int24 internal constant HALF_WIDTH = 600;
+
+    /// @dev What the next vault is deployed with. `_useWidePoolBound` changes them.
+    uint24 internal fee = FEE;
+    uint16 internal poolDeviationCeilingBps = POOL_DEVIATION_CEILING_BPS;
+    uint16 internal insideMarginBps = INSIDE_MARGIN_BPS;
 
     CuratedVaultHook internal hook;
     MockReference internal ref;
@@ -82,14 +88,14 @@ abstract contract VaultSetup is Test, Deployers {
             curator: curator_,
             currency0: currency0_,
             currency1: currency1_,
-            fee: FEE,
+            fee: fee,
             tickSpacing: SPACING,
             curatorDelay: CURATOR_DELAY,
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: MAX_REBALANCES_PER_BLOCK,
             deviationCeilingBps: DEVIATION_CEILING_BPS,
-            poolDeviationCeilingBps: POOL_DEVIATION_CEILING_BPS,
-            insideMarginBps: INSIDE_MARGIN_BPS,
+            poolDeviationCeilingBps: poolDeviationCeilingBps,
+            insideMarginBps: insideMarginBps,
             shortfallCeilingBps: SHORTFALL_CEILING_BPS,
             swapLossCeilingBps: SWAP_LOSS_CEILING_BPS,
             minSwapQuotes: MIN_SWAP_QUOTES
@@ -117,6 +123,12 @@ abstract contract VaultSetup is Test, Deployers {
     //----------//
     // Helpers  //
     //----------//
+
+    /// @dev The next vault has a 30 bps pool and lets its price be 30 bps from the reference: room
+    /// for a pool price at the very edge of a new range, which the 5 bps pool never has.
+    function _useWidePoolBound() internal {
+        (fee, poolDeviationCeilingBps, insideMarginBps) = (3000, 30, 30);
+    }
 
     /// @dev The owner (this contract) names a curator, the delay passes, the curator takes over.
     function _replaceCurator(CuratedVaultHook vault, address newCurator) internal {
@@ -174,8 +186,16 @@ abstract contract VaultSetup is Test, Deployers {
 
     /// @dev Trades the pool's price to exactly `tick`, whatever it takes.
     function _movePool(int24 tick) internal {
+        _movePoolTo(TickMath.getSqrtPriceAtTick(tick));
+    }
+
+    /// @dev Trades the pool's price to the pool price of the reference mid `mid`.
+    function _movePoolToMid(uint256 mid) internal {
+        _movePoolTo(hook.referenceSqrtPriceX96(mid));
+    }
+
+    function _movePoolTo(uint160 target) internal {
         (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
-        uint160 target = TickMath.getSqrtPriceAtTick(tick);
         if (target == sqrtPriceX96) return;
         SwapParams memory params = SwapParams(target < sqrtPriceX96, -int256(1e30), target);
         swapRouter.swap(poolKey, params, PoolSwapTest.TestSettings(false, false), "");
@@ -194,7 +214,8 @@ abstract contract VaultSetup is Test, Deployers {
         return hi;
     }
 
-    /// @dev A seeded vault after the market fell through its whole range and the curator followed:
+    /// @dev On a vault with the wide pool bound. A seeded vault after the market fell through its
+    /// whole range and the curator followed:
     /// the pool and the reference are 10% lower, the vault held only currency0 and all of it went
     /// into a range a twelfth as wide, just above the pool's price. More liquidity than shares,
     /// and nothing idle.

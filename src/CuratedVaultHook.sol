@@ -56,7 +56,11 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     /// @param maxRebalancesPerBlock Largest number of rebalances executed in one block.
     /// @param deviationCeilingBps Largest distance between a new range's centre and the reference.
     /// @param poolDeviationCeilingBps Largest distance between the pool's price and the reference at
-    /// which a rebalance executes, whatever range it asks for.
+    /// which a rebalance executes, whatever range it asks for. No larger than the pool's fee: a
+    /// price pushed further than the fee from the reference can be traded back at a profit through
+    /// whatever liquidity a rebalance places in between, and the more it concentrates the more
+    /// that pays. And no larger than `insideMarginBps`, so that a pool price within it is inside
+    /// any `Inside` range.
     /// @param insideMarginBps `Inside` bound mode: least distance between the reference and each end
     /// of a new range.
     /// @param shortfallCeilingBps Largest shortfall below the venues' best quote a swap may be signed for.
@@ -256,10 +260,14 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         }
         if (
             p.minRangeWidth < p.tickSpacing || p.maxRebalancesPerBlock == 0 || p.deviationCeilingBps == 0
-                || p.deviationCeilingBps > BPS || p.poolDeviationCeilingBps > BPS || p.insideMarginBps > BPS
+                || p.deviationCeilingBps > BPS || p.insideMarginBps > BPS
+                // The pool's fee is in hundredths of a basis point.
+                || uint256(p.poolDeviationCeilingBps) * 100 > p.fee || p.poolDeviationCeilingBps > p.insideMarginBps
                 || p.shortfallCeilingBps > BPS || p.swapLossCeilingBps > BPS
                 || p.swapLossCeilingBps < p.shortfallCeilingBps || p.minSwapQuotes == 0
-        ) revert InvalidCaps();
+        ) {
+            revert InvalidCaps();
+        }
 
         priceReference = p.priceReference;
         baseIsCurrency0 = base == token0;
