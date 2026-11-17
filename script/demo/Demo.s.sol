@@ -230,7 +230,7 @@ contract DemoScenes is TitanFixture, VaultSetup {
         ICuratedVault.RebalanceIntent memory swapping = _intent(_floor(poolTick), 300);
         swapping.swapAmountIn = 5 ether;
         swapping.maxShortfallBps = 10;
-        _row("intent", "the same, selling 5 WETH");
+        _row("intent", "around the pool's price, selling 5 WETH");
         _submitAndLogRefusal(swapping);
         _row("position", "where it was; nonce unchanged");
         assertEq(hook.nonce(), 0);
