@@ -387,8 +387,12 @@ contract CuratedVaultHookTest is VaultSetup {
         ICuratedVault.RebalanceIntent memory stale = _intent(_refTick(MID), 300);
         _rebalanceExpecting(stale, ICuratedVault.Refusal.RangeOffReference);
 
-        // The pool's price is still at the old reference, 1% off the new one, and outside this range.
+        // The pool's price is still at the old reference, 1% off the new one: no range is placed
+        // until it has been traded there.
         ICuratedVault.RebalanceIntent memory fresh = _intent(_refTick(newMid), 50);
+        _rebalanceExpecting(fresh, ICuratedVault.Refusal.PoolOffReference);
+
+        _movePool(_refTick(newMid));
         hook.rebalance(fresh, _sign(fresh));
         assertEq(hook.tickLower(), _refTick(newMid) - 50);
     }
@@ -678,18 +682,72 @@ contract CuratedVaultHookTest is VaultSetup {
         _rebalanceExpecting(intent, ICuratedVault.Refusal.PoolOffReference);
     }
 
-    function test_pushedPool_rangeAroundTheReferenceExecutes() public {
+    function test_pushedPool_rangeClearOfThePushedPriceIsRefused() public {
         _seed(alice);
         _pushPool();
         (, int24 poolTick,,) = manager.getSlot0(poolKey.toId());
 
-        // Centred on the reference and clear of the pushed price.
+        // Centred on the reference and clear of the pushed price: refused all the same.
         ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 50);
         assertTrue(poolTick < intent.tickLower || poolTick >= intent.tickUpper);
-        hook.rebalance(intent, _sign(intent));
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.PoolOffReference);
 
+        // It executes once the pool has been traded back to the reference.
+        _movePool(_refTick(MID));
+        hook.rebalance(intent, _sign(intent));
         assertEq(hook.tickLower(), _refTick(MID) - 50);
         assertGt(hook.positionLiquidity(), 0);
+    }
+
+    /// @dev The trade the bound on the pool's price is there for: push the price out of a narrow
+    /// range, have the vault's now one-sided inventory spread over a wider one, buy it back cheaper.
+    function test_pushedPool_wideningAroundAPushIsRefusedAndThePushLoses() public {
+        _seed(alice);
+        int24 centre = _refTick(MID);
+        ICuratedVault.RebalanceIntent memory narrow = _intent(centre, 50);
+        hook.rebalance(narrow, _sign(narrow));
+        vm.roll(block.number + 1);
+        ICuratedVault.RebalanceIntent memory wide = _intent(centre, 300);
+        bytes memory signature = _sign(wide);
+
+        (uint256 before0, uint256 before1) = _balances(address(this));
+        (uint256 vault0, uint256 vault1) = hook.totalAssets();
+
+        // Below both ranges: the vault holds only currency0 and the wide range would be one-sided.
+        _movePool(centre - 400);
+        assertLt(centre - 400, wide.tickLower);
+        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(wide, signature);
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
+        assertEq(hook.tickLower(), narrow.tickLower);
+
+        // The way back goes through the same narrow range, and costs the fee twice.
+        _movePool(centre);
+        (uint256 after0, uint256 after1) = _balances(address(this));
+        uint256 valueBefore = before0 + FullMath.mulDiv(before1, MID, 1e18);
+        uint256 valueAfter = after0 + FullMath.mulDiv(after1, MID, 1e18);
+        assertLt(valueAfter, valueBefore, "the push paid");
+
+        // What it cost is in the vault, and the same intent now executes.
+        hook.rebalance(wide, signature);
+        (uint256 end0, uint256 end1) = hook.totalAssets();
+        assertGt(end0 + FullMath.mulDiv(end1, MID, 1e18), vault0 + FullMath.mulDiv(vault1, MID, 1e18));
+    }
+
+    /// @dev Nothing is locked by the bound: with the position out of range the pool has no
+    /// liquidity where its price is, and moving the price back costs nothing.
+    function test_pushedPool_tradingBackToTheReferenceIsFreeOutsideTheRange() public {
+        _seed(alice);
+        int24 centre = _refTick(MID);
+        _movePool(centre - 1000);
+        assertEq(manager.getLiquidity(poolKey.toId()), 0);
+
+        // The market did not move; the price returns to the edge of the range for no tokens.
+        (uint256 before0, uint256 before1) = _balances(address(this));
+        _movePool(hook.tickLower());
+        (uint256 after0, uint256 after1) = _balances(address(this));
+        assertEq(after0, before0);
+        assertEq(after1, before1);
     }
 
     //-------------//

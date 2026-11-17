@@ -174,8 +174,9 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         assertEq(hook.nonce(), 0);
     }
 
-    /// @dev c) The pool's own price can be pushed; the makers' price cannot. After a large swap,
-    /// an intent that follows the pool is refused and one that follows the reference executes.
+    /// @dev c) The pool's own price can be pushed; the makers' price cannot. After a large swap
+    /// every intent is refused, and one that follows the reference executes once the pool has
+    /// been traded back to it.
     function test_fork_pushedPoolPriceDoesNotMoveTheBound() public {
         _applyOverrides(fixture);
         _deposit();
@@ -210,13 +211,20 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         assertFalse(executed);
         assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
 
-        // A range around the reference, clear of the pushed price, executes.
+        // So is a range around the reference and clear of the pushed price: its liquidity would
+        // be one-sided, and bought through on the way back.
         ICuratedVault.RebalanceIntent memory followsReference = _intent(_refTick(FIXTURE_MID), 50);
+        assertTrue(pushedTick < followsReference.tickLower || pushedTick >= followsReference.tickUpper);
         signature = _sign(followsReference);
+        (executed, reason) = hook.tryRebalance(followsReference, signature);
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.PoolOffReference));
+
+        // Traded back to the reference, the same intent executes.
+        _movePool(_refTick(FIXTURE_MID));
         (executed,) = hook.tryRebalance(followsReference, signature);
         assertTrue(executed);
         assertEq(hook.tickLower(), _refTick(FIXTURE_MID) - 50);
-        assertTrue(pushedTick < hook.tickLower() || pushedTick >= hook.tickUpper());
     }
 
     //------------------------------------------//

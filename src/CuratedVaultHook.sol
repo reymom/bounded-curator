@@ -60,7 +60,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     /// @param maxRebalancesPerBlock Largest number of rebalances executed in one block.
     /// @param deviationCeilingBps Largest distance between a new range's centre and the reference.
     /// @param poolDeviationCeilingBps Largest distance between the pool's price and the reference at
-    /// which liquidity may be placed in a range that contains the pool's price.
+    /// which a rebalance executes, whatever range it asks for.
     /// @param insideMarginBps `Inside` bound mode: least distance between the reference and each end
     /// of a new range.
     /// @param shortfallCeilingBps Largest shortfall below the venues' best quote a swap may be signed for.

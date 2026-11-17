@@ -82,14 +82,14 @@ library RebalanceLib {
         result.refusal = _rangeBound(intent, limits, result);
         if (result.refusal != ICuratedVault.Refusal.None) return result;
 
-        // Liquidity placed around a pool price that is off the reference is sold back to whoever
-        // pushed it there. A range that does not contain the pool's price takes no such trade.
+        // No position is placed while the pool's price is off the reference, whatever the new
+        // range. A range that holds the pushed price is traded against where it stands. One that
+        // does not is one-sided, and is bought through on the price's way back by whoever pushed
+        // it, for less than they sold the same inventory into the old range. Whoever submits can
+        // trade the pool back first: that is arbitrage where there is liquidity and free where
+        // there is none.
         result.poolDeviationBps = ReferencePrice.deviationBps(pool.sqrtPriceX96, result.refSqrtPriceX96);
-        if (
-            result.poolDeviationBps > limits.poolDeviationCeilingBps
-                && pool.sqrtPriceX96 > TickMath.getSqrtPriceAtTick(intent.tickLower)
-                && pool.sqrtPriceX96 < TickMath.getSqrtPriceAtTick(intent.tickUpper)
-        ) {
+        if (result.poolDeviationBps > limits.poolDeviationCeilingBps) {
             result.refusal = ICuratedVault.Refusal.PoolOffReference;
             return result;
         }

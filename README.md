@@ -17,8 +17,11 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
   - The reference is read only inside a rebalance. Swaps and withdrawals never depend on it.
   - No reference in the block means the rebalance is refused and the position stays where it is.
   - The range: its centre within a bound of the reference mid (`Centre`), or the reference inside it
-    with a margin at both ends (`Inside`). Liquidity is not placed around a pool price that is off
-    the reference.
+    with a margin at both ends (`Inside`).
+  - The pool's own price: no rebalance executes while it is further from the reference than the
+    deployment allows, whatever range the intent asks for. A range around a pushed price is traded
+    against where it stands; a range clear of it is one-sided and is bought through on the way
+    back. Whoever submits the intent can trade the pool to the reference first.
   - The inventory swap: after removing liquidity the hook sells the signed amount to the venue
     behind the reference that quotes that exact size best, by calling the venue directly. The fill
     must be at least that quote less the shortfall the curator signed, measured on the vault's own
@@ -61,10 +64,10 @@ Tests:
   what it swapped.
 - `test/CuratedVaultHook.fork.t.sol`: the hook on a mainnet fork (the deployed PoolManager, a new
   USDC/WETH pool) with the reference reading five venues: an intent on the reference executes, one
-  40 bps off is refused, a pushed pool price does not move the bound, and without the venues' state
-  the rebalance is refused while swaps and withdrawals work. With a swap: it fills at the best
-  venue at the quote, the curator's tolerance is clamped by the ceiling, and a venue that
-  under-delivers makes the rebalance refuse.
+  40 bps off is refused, a pushed pool price refuses every intent until it is traded back, and
+  without the venues' state the rebalance is refused while swaps and withdrawals work. With a
+  swap: it fills at the best venue at the quote, the curator's tolerance is clamped by the
+  ceiling, and a venue that under-delivers makes the rebalance refuse.
 - `test/Deploy.fork.t.sol`: the deployment script on the fork.
 - `test/MinedState.fork.t.sol`: the reference and the hook on mined mainnet state, nothing
   overridden (see "Mined state" below): two blocks where the reference forms and a swapping
