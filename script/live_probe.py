@@ -51,6 +51,7 @@ VENUES = {
     "Tempest": "0x00000003f1ec2379e79F58E12EC6C4F51Ee92149",
 }
 PROBED = "Probed(uint256,uint256,bool,uint256,uint256,uint256)"
+ROUTER_PROBED = "RouterProbed(uint256,uint256,uint256)"
 
 
 def sh(args):
@@ -83,6 +84,15 @@ def deploy(_):
     print(json.dumps(json.loads(DEPLOYMENT.read_text()), indent=2))
 
 
+def deploy_router(_):
+    d = json.loads(DEPLOYMENT.read_text())
+    venues = "[" + ",".join(VENUES.values()) + "]"
+    d["RouterProbe"] = create("src/probe/RouterProbe.sol:RouterProbe",
+                              "0x4DdF368080CD7946db5b459aD591c350158175e1", WETH, USDC, venues)
+    DEPLOYMENT.write_text(json.dumps(d, indent=2))
+    print(json.dumps(d, indent=2))
+
+
 def receipt(tx, timeout=180):
     end = time.time() + timeout
     while time.time() < end:
@@ -95,19 +105,21 @@ def receipt(tx, timeout=180):
 
 def run(args):
     d = json.loads(DEPLOYMENT.read_text())
-    topic = sh(["cast", "keccak", PROBED])
+    target = d["RouterProbe"] if args.router else d["LiveProbe"]
+    topic = sh(["cast", "keccak", ROUTER_PROBED if args.router else PROBED])
     names = d["venues"]
     for k in range(args.n):
         route = "titan" if k % 2 == 0 else "public"
-        raw = sh(["cast", "mktx", d["LiveProbe"], "probe()", "--rpc-url", PUBLIC_RPC, *ACCOUNT,
+        raw = sh(["cast", "mktx", target, "probe()", "--rpc-url", PUBLIC_RPC, *ACCOUNT,
                   "--gas-limit", "4000000", "--priority-gas-price", args.tip])
+        tx = sh(["cast", "keccak", raw])        # Titan's RPC does not return the hash, so compute it
         try:
-            tx = rpc(TITAN_RPC if route == "titan" else PUBLIC_RPC, "eth_sendRawTransaction", [raw])
+            rpc(TITAN_RPC if route == "titan" else PUBLIC_RPC, "eth_sendRawTransaction", [raw])
         except RuntimeError as e:
             print(f"probe {k} ({route}) not sent: {e}", file=sys.stderr)
             continue
         r = receipt(tx)
-        row = {"k": k, "route": route, "tx": tx, "status": None}
+        row = {"k": k, "route": route, "probe": "router" if args.router else "direct", "tx": tx, "status": None}
         if r:
             blk = rpc(PUBLIC_RPC, "eth_getBlockByNumber", [r["blockNumber"], False])
             row.update(status=int(r["status"], 16), block=int(r["blockNumber"], 16),
@@ -116,9 +128,10 @@ def run(args):
                        fee_recipient=blk["miner"])
             for lg in r["logs"]:
                 if lg["topics"][0] == topic:
-                    w = [int(lg["data"][2 + 64 * i: 2 + 64 * (i + 1)], 16) for i in range(5)]
-                    row.update(fresh=[names[i] for i in range(len(names)) if w[0] >> i & 1],
-                               formed=bool(w[1]), mid=w[2] / 1e18 * 1e12, venues_used=w[3])
+                    w = [int(lg["data"][2 + 64 * i: 2 + 64 * (i + 1)], 16) for i in range(len(lg["data"]) // 64)]
+                    row["fresh"] = [names[i] for i in range(len(names)) if w[0] >> i & 1]
+                    if not args.router:
+                        row.update(formed=bool(w[1]), mid=w[2] / 1e18 * 1e12, venues_used=w[3])
         else:
             row["status"] = "not mined within 180 s"
         with open(PROBES, "a") as f:
@@ -129,8 +142,8 @@ def run(args):
 
 def summary(_):
     rows = [json.loads(l) for l in open(PROBES)]
-    for route in ("titan", "public"):
-        rs = [r for r in rows if r["route"] == route and r.get("status") == 1]
+    for probe, route in [(p, r) for p in ("direct", "router") for r in ("titan", "public")]:
+        rs = [r for r in rows if r["route"] == route and r.get("probe", "direct") == probe and r.get("status") == 1]
         if not rs:
             continue
         formed = sum(r.get("formed", False) for r in rs)
@@ -138,7 +151,9 @@ def summary(_):
         for r in rs:
             for v in r.get("fresh", []):
                 fresh[v] = fresh.get(v, 0) + 1
-        print(f"{route}: {len(rs)} mined, reference formed in {formed}; fresh venues: {fresh}")
+        many = sum(len(r.get("fresh", [])) >= 3 for r in rs)
+        print(f"{probe} via {route}: {len(rs)} mined, reference formed in {formed}, 3+ fresh venues in {many}; "
+              f"fresh venues: {fresh}")
 
 
 if __name__ == "__main__":
@@ -149,7 +164,9 @@ if __name__ == "__main__":
     p.add_argument("--n", type=int, default=20)
     p.add_argument("--tip", default="0.1gwei", help="priority fee per gas")
     p.add_argument("--gap", type=int, default=24, help="seconds between probes")
+    p.add_argument("--router", action="store_true", help="probe through LambdaClass's router (RouterProbe)")
     p.set_defaults(f=run)
     sub.add_parser("summary").set_defaults(f=summary)
+    sub.add_parser("deploy-router").set_defaults(f=deploy_router)
     a = ap.parse_args()
     a.f(a)
