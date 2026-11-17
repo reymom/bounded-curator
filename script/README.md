@@ -9,6 +9,17 @@ Python 3 with `requests`; public endpoints only.
 python3 script/fetch_fixture.py
 ```
 
+## `scan_mined_state.py`
+
+For each block given, takes every venue's two-sided 1 WETH quote with an `eth_call` at that block
+(the state after it, its own number and timestamp) and applies the reference's aggregation. Needs an
+archive RPC. `scans/` holds two runs.
+
+```
+python3 script/scan_mined_state.py --from 26341801 --to 26349001 --count 60 --out day.json
+python3 script/scan_mined_state.py --from 26300351 --to 26301247 --step 8 --out hour.json
+```
+
 ## `Deploy.s.sol`
 
 Deploys the price reference (five router venues), the vault hook at a mined CREATE2 address, and its
