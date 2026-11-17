@@ -30,11 +30,15 @@ import {RebalanceLib} from "./libraries/RebalanceLib.sol";
 /// - Withdrawals are in kind, pro rata, and need no signature, no reference and no curator. The hook
 ///   has no remove-liquidity callback.
 /// - No reference in this block means no rebalance: the position stays where it is.
-/// - The minimum range width, the number of rebalances per block and the largest distance from the
-///   reference are fixed at deployment. A signed intent can only be stricter.
+/// - The minimum range width, the number of rebalances per block and the largest distances from the
+///   reference are fixed at deployment, and so is the reference. A signed intent can only be stricter.
 /// - An intent may swap part of the inventory between removing and re-adding liquidity. The swap
-///   goes to the venue behind the reference that quotes the exact size best, never to this pool,
-///   and must deliver that quote less a shortfall the curator signs and the deployment caps.
+///   goes to the venue behind the reference that quotes the exact size best, or to the next best
+///   when that one does not fill, never to this pool, and must deliver the filling venue's quote
+///   less a shortfall the curator signs and the deployment caps.
+/// - Shares are priced on the position and on the idle balances the vault accounts for itself.
+///   Tokens sent to it change nothing.
+/// - The owner replaces the curator only after `curatorDelay`.
 ///
 /// @dev Hook permissions: `beforeInitialize` (binds the one pool, initialised by this contract) and
 /// `beforeAddLiquidity` (this contract is the pool's only liquidity provider). No return-delta flags.
@@ -170,10 +174,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         uint160 poolSqrtPriceX96,
         uint128 liquidity
     );
-    /// @notice The inventory swap of an executed rebalance.
+    /// @notice The inventory swap of an executed rebalance. Emitted by `RebalanceLib`, as the vault.
     /// @param venue The venue that filled it.
-    /// @param quote The venues' best exact-size quote when the intent was checked.
-    /// @param floor The least the swap had to deliver.
+    /// @param quote That venue's exact-size quote when the intent was checked.
+    /// @param floor The least it had to deliver.
     event InventorySwapped(
         bytes32 indexed intentHash,
         address indexed venue,
@@ -183,9 +187,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         uint256 quote,
         uint256 floor
     );
-    /// @notice A validly signed intent was submitted through `tryRebalance` and not executed.
-    /// Emitted at most once per intent and block.
-    /// @param refMid Reference mid at the refusal, zero when there was none or it was not read.
+    /// @notice A validly signed intent was submitted through `tryRebalance`, the reference was read
+    /// for it, and it was not executed. Emitted at most once per intent and block.
+    /// @param refMid Reference mid at the refusal, zero when there was none.
     event Refused(bytes32 indexed intentHash, Refusal reason, uint256 refMid);
     event CuratorSet(address indexed previousCurator, address indexed newCurator);
     /// @notice The owner named `newCurator` (zero: withdrew the name) to take over from `from`.
@@ -489,8 +493,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     }
 
     /// @notice Executes a curator intent, or records why it was refused without reverting.
-    /// @dev Still reverts for anything that is not the curator's current intent (signature, nonce):
-    /// only what the curator signed belongs in the record.
+    /// @dev Still reverts for anything that is not the curator's current intent (signature, nonce),
+    /// and for what is wrong with it before the reference is read (expired, an invalid or too
+    /// narrow range, a swap larger than the inventory, the block's rebalances used up). The record
+    /// holds what the reference, the pool and the venues said in a block, once per intent and block.
     function tryRebalance(RebalanceIntent calldata intent, bytes calldata signature)
         external
         nonReentrant
