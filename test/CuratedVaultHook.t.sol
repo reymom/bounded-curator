@@ -12,6 +12,7 @@ import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.so
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
+import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
@@ -20,7 +21,7 @@ contract CuratedVaultHookTest is VaultSetup {
     using StateLibrary for IPoolManager;
 
     event Rebalanced(bytes32 indexed intentHash, uint256 refMid, int24 rangeCentre, uint256 venuesUsed);
-    event Refused(bytes32 indexed intentHash, CuratedVaultHook.Refusal reason, uint256 refMid);
+    event Refused(bytes32 indexed intentHash, ICuratedVault.Refusal reason, uint256 refMid);
 
     function setUp() public {
         _deployVault(false);
@@ -36,14 +37,12 @@ contract CuratedVaultHookTest is VaultSetup {
         balance1 = currency1.balanceOf(account);
     }
 
-    function _expectRefusal(CuratedVaultHook.Refusal reason) internal {
+    function _expectRefusal(ICuratedVault.Refusal reason) internal {
         vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.RebalanceRefused.selector, reason));
     }
 
     /// @dev Signs first: the signing helper calls the hook, and `expectRevert` applies to the next call.
-    function _rebalanceExpecting(CuratedVaultHook.RebalanceIntent memory intent, CuratedVaultHook.Refusal reason)
-        internal
-    {
+    function _rebalanceExpecting(ICuratedVault.RebalanceIntent memory intent, ICuratedVault.Refusal reason) internal {
         bytes memory signature = _sign(intent);
         _expectRefusal(reason);
         hook.rebalance(intent, signature);
@@ -229,7 +228,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_withdraw_allSharesAfterRebalanceLeavesDust() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         hook.rebalance(intent, _sign(intent));
 
         uint256 shares = hook.balanceOf(alice);
@@ -254,7 +253,7 @@ contract CuratedVaultHookTest is VaultSetup {
     function test_rebalance_honestIntentExecutes() public {
         _seed(alice);
         int24 centre = _refTick(MID);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(centre, 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(centre, 300);
         (uint256 total0Before, uint256 total1Before) = hook.totalAssets();
 
         vm.expectEmit(true, false, false, true, address(hook));
@@ -275,10 +274,10 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_refusesRangeOffReference() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(40), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_offReference(40), 300);
         bytes memory signature = _sign(intent);
 
-        _expectRefusal(CuratedVaultHook.Refusal.RangeOffReference);
+        _expectRefusal(ICuratedVault.Refusal.RangeOffReference);
         hook.rebalance(intent, signature);
     }
 
@@ -286,14 +285,14 @@ contract CuratedVaultHookTest is VaultSetup {
         _seed(alice);
         int24 lowerBefore = hook.tickLower();
         uint128 liquidityBefore = hook.positionLiquidity();
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(-40), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_offReference(-40), 300);
 
         vm.expectEmit(true, false, false, true, address(hook));
-        emit Refused(hook.hashIntent(intent), CuratedVaultHook.Refusal.RangeOffReference, MID);
-        (bool executed, CuratedVaultHook.Refusal reason) = hook.tryRebalance(intent, _sign(intent));
+        emit Refused(hook.hashIntent(intent), ICuratedVault.Refusal.RangeOffReference, MID);
+        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, _sign(intent));
 
         assertFalse(executed);
-        assertEq(uint8(reason), uint8(CuratedVaultHook.Refusal.RangeOffReference));
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.RangeOffReference));
         assertEq(hook.nonce(), 0, "a refusal consumed the nonce");
         assertEq(hook.tickLower(), lowerBefore);
         assertEq(hook.positionLiquidity(), liquidityBefore);
@@ -301,7 +300,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_tryRebalance_executesAnHonestIntent() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         (bool executed,) = hook.tryRebalance(intent, _sign(intent));
         assertTrue(executed);
         assertEq(hook.nonce(), 1);
@@ -310,9 +309,9 @@ contract CuratedVaultHookTest is VaultSetup {
     function test_rebalance_intentCanBeStricterThanTheCeiling() public {
         _seed(alice);
         // About 20 bps off: inside the 30 bps ceiling, outside a 10 bps intent.
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(20), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_offReference(20), 300);
         intent.maxDeviationBps = 10;
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeOffReference);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.RangeOffReference);
 
         intent.maxDeviationBps = 25;
         hook.rebalance(intent, _sign(intent));
@@ -320,9 +319,9 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_intentCannotRaiseTheCeiling() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(40), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_offReference(40), 300);
         intent.maxDeviationBps = 5_000;
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeOffReference);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.RangeOffReference);
     }
 
     function test_rebalance_followsTheReferenceWhenItMoves() public {
@@ -331,18 +330,18 @@ contract CuratedVaultHookTest is VaultSetup {
         uint256 newMid = MID * 101 / 100;
         ref.setMid(newMid);
 
-        CuratedVaultHook.RebalanceIntent memory stale = _intent(_refTick(MID), 300);
-        _rebalanceExpecting(stale, CuratedVaultHook.Refusal.RangeOffReference);
+        ICuratedVault.RebalanceIntent memory stale = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(stale, ICuratedVault.Refusal.RangeOffReference);
 
         // The pool's price is still at the old reference, 1% off the new one, and outside this range.
-        CuratedVaultHook.RebalanceIntent memory fresh = _intent(_refTick(newMid), 50);
+        ICuratedVault.RebalanceIntent memory fresh = _intent(_refTick(newMid), 50);
         hook.rebalance(fresh, _sign(fresh));
         assertEq(hook.tickLower(), _refTick(newMid) - 50);
     }
 
     function test_rebalance_replayIsRejected() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
         hook.rebalance(intent, signature);
 
@@ -355,8 +354,8 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_executingOneIntentVoidsItsAlternatives() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory narrow = _intent(_refTick(MID), 100);
-        CuratedVaultHook.RebalanceIntent memory wide = _intent(_refTick(MID), 500);
+        ICuratedVault.RebalanceIntent memory narrow = _intent(_refTick(MID), 100);
+        ICuratedVault.RebalanceIntent memory wide = _intent(_refTick(MID), 500);
         bytes memory wideSignature = _sign(wide);
         hook.rebalance(narrow, _sign(narrow));
 
@@ -367,7 +366,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_expiredIntentIsRefused() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
 
         vm.warp(intent.deadline);
@@ -376,18 +375,18 @@ contract CuratedVaultHookTest is VaultSetup {
         vm.revertToState(snapshot);
 
         vm.warp(uint256(intent.deadline) + 1);
-        _expectRefusal(CuratedVaultHook.Refusal.Expired);
+        _expectRefusal(ICuratedVault.Refusal.Expired);
         hook.rebalance(intent, signature);
 
-        (bool executed, CuratedVaultHook.Refusal reason) = hook.tryRebalance(intent, signature);
+        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, signature);
         assertFalse(executed);
-        assertEq(uint8(reason), uint8(CuratedVaultHook.Refusal.Expired));
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.Expired));
         assertEq(ref.reads(), 0, "an expired intent paid for a reference read");
     }
 
     function test_rebalance_wrongSignerReverts() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent, 0xBAD);
 
         vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
@@ -399,7 +398,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_tamperedIntentReverts() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
 
         intent.tickUpper += SPACING;
@@ -409,7 +408,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_signatureIsBoundToChainAndContract() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
 
         // Another vault with the same curator does not accept it.
@@ -433,14 +432,14 @@ contract CuratedVaultHookTest is VaultSetup {
         MockERC1271Wallet wallet = new MockERC1271Wallet(curator);
         hook.setCurator(address(wallet));
 
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         hook.rebalance(intent, _sign(intent));
         assertEq(hook.tickLower(), _refTick(MID) - 300);
     }
 
     function test_rebalance_curatorInvalidatesOutstandingIntents() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
 
         vm.prank(alice);
@@ -455,7 +454,7 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_rebalance_newCuratorVoidsTheOldOnesIntents() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
 
         vm.prank(alice);
@@ -474,8 +473,8 @@ contract CuratedVaultHookTest is VaultSetup {
 
     function test_caps_rangeNarrowerThanMinimumIsRefused() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), MIN_RANGE_WIDTH / 2 - SPACING);
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeTooNarrow);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), MIN_RANGE_WIDTH / 2 - SPACING);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.RangeTooNarrow);
 
         intent = _intent(_refTick(MID), MIN_RANGE_WIDTH / 2);
         hook.rebalance(intent, _sign(intent));
@@ -485,27 +484,27 @@ contract CuratedVaultHookTest is VaultSetup {
         _seed(alice);
         int24 centre = _refTick(MID);
 
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(centre, 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(centre, 300);
         intent.tickLower += 1; // off the tick spacing
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.InvalidRange);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.InvalidRange);
 
         intent = _intent(centre, 300);
         (intent.tickLower, intent.tickUpper) = (intent.tickUpper, intent.tickLower);
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.InvalidRange);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.InvalidRange);
 
         intent = _intent(centre, 300);
         intent.tickUpper = TickMath.MAX_TICK;
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.InvalidRange);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.InvalidRange);
     }
 
     function test_caps_rebalancesPerBlock() public {
         _seed(alice);
-        CuratedVaultHook.RebalanceIntent memory first = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory first = _intent(_refTick(MID), 300);
         hook.rebalance(first, _sign(first));
 
-        CuratedVaultHook.RebalanceIntent memory second = _intent(_refTick(MID), 200);
+        ICuratedVault.RebalanceIntent memory second = _intent(_refTick(MID), 200);
         bytes memory signature = _sign(second);
-        _expectRefusal(CuratedVaultHook.Refusal.RateLimited);
+        _expectRefusal(ICuratedVault.Refusal.RateLimited);
         hook.rebalance(second, signature);
 
         vm.roll(block.number + 1);
@@ -526,7 +525,11 @@ contract CuratedVaultHookTest is VaultSetup {
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: 1,
             deviationCeilingBps: 0,
-            poolDeviationCeilingBps: 30
+            poolDeviationCeilingBps: 30,
+            insideMarginBps: 20,
+            shortfallCeilingBps: 10,
+            swapLossCeilingBps: 30,
+            minSwapQuotes: 2
         });
         bytes32 salt = _mineSalt(params);
         vm.expectRevert(CuratedVaultHook.InvalidCaps.selector);
@@ -546,14 +549,14 @@ contract CuratedVaultHookTest is VaultSetup {
     function test_noReference_rebalanceIsRefusedAndRecorded() public {
         _seed(alice);
         ref.setAvailable(false);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
 
-        _expectRefusal(CuratedVaultHook.Refusal.NoReference);
+        _expectRefusal(ICuratedVault.Refusal.NoReference);
         hook.rebalance(intent, signature);
 
         vm.expectEmit(true, false, false, true, address(hook));
-        emit Refused(hook.hashIntent(intent), CuratedVaultHook.Refusal.NoReference, 0);
+        emit Refused(hook.hashIntent(intent), ICuratedVault.Refusal.NoReference, 0);
         (bool executed,) = hook.tryRebalance(intent, signature);
         assertFalse(executed);
 
@@ -565,15 +568,15 @@ contract CuratedVaultHookTest is VaultSetup {
     function test_noReference_revertingReferenceIsARefusal() public {
         _seed(alice);
         ref.setReverting(true);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.NoReference);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.NoReference);
     }
 
     function test_noReference_zeroMidIsARefusal() public {
         _seed(alice);
         ref.setMid(0);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.NoReference);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.NoReference);
     }
 
     function test_noReference_poolKeepsTradingAndDepositorsExit() public {
@@ -607,8 +610,8 @@ contract CuratedVaultHookTest is VaultSetup {
         _pushPool();
         (, int24 poolTick,,) = manager.getSlot0(poolKey.toId());
 
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_floor(poolTick), 300);
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeOffReference);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_floor(poolTick), 300);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.RangeOffReference);
     }
 
     function test_pushedPool_rangeAroundThePushedPriceIsRefused() public {
@@ -617,8 +620,8 @@ contract CuratedVaultHookTest is VaultSetup {
 
         // Centred on the reference, but wide enough to hold the pushed price: the liquidity would
         // be placed at the pushed price.
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
-        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.PoolOffReference);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(intent, ICuratedVault.Refusal.PoolOffReference);
     }
 
     function test_pushedPool_rangeAroundTheReferenceExecutes() public {
@@ -627,7 +630,7 @@ contract CuratedVaultHookTest is VaultSetup {
         (, int24 poolTick,,) = manager.getSlot0(poolKey.toId());
 
         // Centred on the reference and clear of the pushed price.
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 50);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 50);
         assertTrue(poolTick < intent.tickLower || poolTick >= intent.tickUpper);
         hook.rebalance(intent, _sign(intent));
 
@@ -643,7 +646,7 @@ contract CuratedVaultHookTest is VaultSetup {
         _seed(alice);
         vm.prank(alice);
         hook.transfer(address(ref), 1e9);
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
         bytes memory signature = _sign(intent);
         bytes memory expected = abi.encodeWithSelector(CuratedVaultHook.Reentrancy.selector);
 
@@ -681,9 +684,9 @@ contract CuratedVaultHookTest is VaultSetup {
         assertLt(_refTick(MID), 0);
         _seed(alice);
 
-        CuratedVaultHook.RebalanceIntent memory honest = _intent(_refTick(MID), 300);
-        CuratedVaultHook.RebalanceIntent memory off = _intent(_offReference(40), 300);
-        _rebalanceExpecting(off, CuratedVaultHook.Refusal.RangeOffReference);
+        ICuratedVault.RebalanceIntent memory honest = _intent(_refTick(MID), 300);
+        ICuratedVault.RebalanceIntent memory off = _intent(_offReference(40), 300);
+        _rebalanceExpecting(off, ICuratedVault.Refusal.RangeOffReference);
         hook.rebalance(honest, _sign(honest));
     }
 }

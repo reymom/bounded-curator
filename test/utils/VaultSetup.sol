@@ -14,6 +14,7 @@ import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmo
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {CuratedVaultHook} from "../../src/CuratedVaultHook.sol";
+import {ICuratedVault} from "../../src/interfaces/ICuratedVault.sol";
 import {IPriceReference} from "../../src/interfaces/IPriceReference.sol";
 import {MockReference} from "../mocks/MockReference.sol";
 
@@ -31,6 +32,10 @@ abstract contract VaultSetup is Test, Deployers {
     uint32 internal constant MAX_REBALANCES_PER_BLOCK = 1;
     uint16 internal constant DEVIATION_CEILING_BPS = 30;
     uint16 internal constant POOL_DEVIATION_CEILING_BPS = 30;
+    uint16 internal constant INSIDE_MARGIN_BPS = 20;
+    uint16 internal constant SHORTFALL_CEILING_BPS = 10;
+    uint16 internal constant SWAP_LOSS_CEILING_BPS = 30;
+    uint8 internal constant MIN_SWAP_QUOTES = 2;
     int24 internal constant HALF_WIDTH = 600;
 
     CuratedVaultHook internal hook;
@@ -79,7 +84,11 @@ abstract contract VaultSetup is Test, Deployers {
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: MAX_REBALANCES_PER_BLOCK,
             deviationCeilingBps: DEVIATION_CEILING_BPS,
-            poolDeviationCeilingBps: POOL_DEVIATION_CEILING_BPS
+            poolDeviationCeilingBps: POOL_DEVIATION_CEILING_BPS,
+            insideMarginBps: INSIDE_MARGIN_BPS,
+            shortfallCeilingBps: SHORTFALL_CEILING_BPS,
+            swapLossCeilingBps: SWAP_LOSS_CEILING_BPS,
+            minSwapQuotes: MIN_SWAP_QUOTES
         });
         deployed = new CuratedVaultHook{salt: _mineSalt(params)}(params);
     }
@@ -117,21 +126,25 @@ abstract contract VaultSetup is Test, Deployers {
         return compressed * SPACING;
     }
 
-    function _intent(int24 centre, int24 halfWidth) internal view returns (CuratedVaultHook.RebalanceIntent memory) {
-        return CuratedVaultHook.RebalanceIntent({
+    function _intent(int24 centre, int24 halfWidth) internal view returns (ICuratedVault.RebalanceIntent memory) {
+        return ICuratedVault.RebalanceIntent({
             tickLower: centre - halfWidth,
             tickUpper: centre + halfWidth,
+            boundMode: ICuratedVault.BoundMode.Centre,
             maxDeviationBps: DEVIATION_CEILING_BPS,
+            swapZeroForOne: false,
+            swapAmountIn: 0,
+            maxShortfallBps: 0,
             deadline: uint48(block.timestamp + 60),
             nonce: hook.nonce()
         });
     }
 
-    function _sign(CuratedVaultHook.RebalanceIntent memory intent) internal view returns (bytes memory) {
+    function _sign(ICuratedVault.RebalanceIntent memory intent) internal view returns (bytes memory) {
         return _sign(intent, curatorKey);
     }
 
-    function _sign(CuratedVaultHook.RebalanceIntent memory intent, uint256 key) internal view returns (bytes memory) {
+    function _sign(ICuratedVault.RebalanceIntent memory intent, uint256 key) internal view returns (bytes memory) {
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, hook.hashIntent(intent));
         return abi.encodePacked(r, s, v);
     }

@@ -2,12 +2,10 @@
 pragma solidity ^0.8.26;
 
 import {BaseHook} from "@uniswap/v4-periphery/src/utils/BaseHook.sol";
-import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Position} from "@uniswap/v4-core/src/libraries/Position.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
@@ -19,10 +17,10 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
-import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
+import {ICuratedVault} from "./interfaces/ICuratedVault.sol";
 import {IPriceReference} from "./interfaces/IPriceReference.sol";
-import {ReferencePrice} from "./libraries/ReferencePrice.sol";
+import {RebalanceLib} from "./libraries/RebalanceLib.sol";
 
 /// @title CuratedVaultHook
 /// @notice The vault and the hook of one Uniswap v4 pool. Depositors hold shares of a single
@@ -37,10 +35,13 @@ import {ReferencePrice} from "./libraries/ReferencePrice.sol";
 /// - No reference in this block means no rebalance: the position stays where it is.
 /// - The minimum range width, the number of rebalances per block and the largest distance from the
 ///   reference are fixed at deployment. A signed intent can only be stricter.
+/// - An intent may swap part of the inventory between removing and re-adding liquidity. The swap
+///   goes to the venue behind the reference that quotes the exact size best, never to this pool,
+///   and must deliver that quote less a shortfall the curator signs and the deployment caps.
 ///
 /// @dev Hook permissions: `beforeInitialize` (binds the one pool, initialised by this contract) and
 /// `beforeAddLiquidity` (this contract is the pool's only liquidity provider). No return-delta flags.
-contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
+contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedVault {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
     using SafeERC20 for IERC20;
@@ -58,6 +59,11 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     /// @param deviationCeilingBps Largest distance between a new range's centre and the reference.
     /// @param poolDeviationCeilingBps Largest distance between the pool's price and the reference at
     /// which liquidity may be placed in a range that contains the pool's price.
+    /// @param insideMarginBps `Inside` bound mode: least distance between the reference and each end
+    /// of a new range.
+    /// @param shortfallCeilingBps Largest shortfall below the venues' best quote a swap may be signed for.
+    /// @param swapLossCeilingBps Largest distance of a swap's floor below the reference mid.
+    /// @param minSwapQuotes Least number of venues that must quote a swap's size.
     struct Params {
         IPoolManager poolManager;
         IPriceReference priceReference;
@@ -71,52 +77,17 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         uint32 maxRebalancesPerBlock;
         uint16 deviationCeilingBps;
         uint16 poolDeviationCeilingBps;
-    }
-
-    /// @notice What the curator signs (EIP-712; the domain carries the chain id and this contract).
-    /// @param tickLower Lower tick of the range to move the position to.
-    /// @param tickUpper Upper tick of that range.
-    /// @param maxDeviationBps Largest distance the curator accepts between the range's centre and the
-    /// reference. Capped by `deviationCeilingBps`.
-    /// @param deadline Last timestamp at which the intent may execute.
-    /// @param nonce Must equal `nonce`. Executing an intent consumes it, which voids every other
-    /// intent signed with the same value.
-    struct RebalanceIntent {
-        int24 tickLower;
-        int24 tickUpper;
-        uint16 maxDeviationBps;
-        uint48 deadline;
-        uint256 nonce;
-    }
-
-    /// @notice Why a validly signed intent did not execute.
-    enum Refusal {
-        None,
-        Expired,
-        InvalidRange,
-        RangeTooNarrow,
-        RateLimited,
-        NoReference,
-        RangeOffReference,
-        PoolOffReference
-    }
-
-    /// @dev What a check of an intent found. Zero where the check stopped before reading it.
-    struct Check {
-        bytes32 intentHash;
-        Refusal refusal;
-        uint256 refMid;
-        uint256 venuesUsed;
-        uint160 refSqrtPriceX96;
-        int24 rangeCentre;
-        uint256 rangeDeviationBps;
-        uint256 poolDeviationBps;
+        uint16 insideMarginBps;
+        uint16 shortfallCeilingBps;
+        uint16 swapLossCeilingBps;
+        uint8 minSwapQuotes;
     }
 
     enum Action {
         Deposit,
         Withdraw,
-        Rebalance
+        Remove,
+        Add
     }
 
     //------------//
@@ -124,7 +95,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     //------------//
 
     bytes32 public constant REBALANCE_INTENT_TYPEHASH = keccak256(
-        "RebalanceIntent(int24 tickLower,int24 tickUpper,uint16 maxDeviationBps,uint48 deadline,uint256 nonce)"
+        "RebalanceIntent(int24 tickLower,int24 tickUpper,uint8 boundMode,uint16 maxDeviationBps,bool swapZeroForOne,uint256 swapAmountIn,uint16 maxShortfallBps,uint48 deadline,uint256 nonce)"
     );
     /// @notice Shares locked forever by the first deposit, so the supply never returns to zero.
     uint256 public constant MINIMUM_SHARES = 1000;
@@ -151,6 +122,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     uint32 public immutable maxRebalancesPerBlock;
     uint16 public immutable deviationCeilingBps;
     uint16 public immutable poolDeviationCeilingBps;
+    uint16 public immutable insideMarginBps;
+    uint16 public immutable shortfallCeilingBps;
+    uint16 public immutable swapLossCeilingBps;
+    uint8 public immutable minSwapQuotes;
 
     //----------//
     // Storage  //
@@ -166,6 +141,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     bool public initialized;
     uint64 internal _lastRebalanceBlock;
     uint32 internal _rebalancesInBlock;
+    /// @notice The block in which `Refused` was last emitted for an intent.
+    mapping(bytes32 intentHash => uint256) public lastRefusedBlock;
 
     //---------//
     // Events  //
@@ -193,7 +170,21 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         uint160 poolSqrtPriceX96,
         uint128 liquidity
     );
+    /// @notice The inventory swap of an executed rebalance.
+    /// @param venue The venue that filled it.
+    /// @param quote The venues' best exact-size quote when the intent was checked.
+    /// @param floor The least the swap had to deliver.
+    event InventorySwapped(
+        bytes32 indexed intentHash,
+        address indexed venue,
+        bool zeroForOne,
+        uint256 amountIn,
+        uint256 amountOut,
+        uint256 quote,
+        uint256 floor
+    );
     /// @notice A validly signed intent was submitted through `tryRebalance` and not executed.
+    /// Emitted at most once per intent and block.
     /// @param refMid Reference mid at the refusal, zero when there was none or it was not read.
     event Refused(bytes32 indexed intentHash, Refusal reason, uint256 refMid);
     event CuratorSet(address indexed previousCurator, address indexed newCurator);
@@ -223,6 +214,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     error InvalidSignature();
     error InvalidNonce(uint256 expected);
     error RebalanceRefused(Refusal reason);
+    error OnlySelf();
 
     //------------//
     // Modifiers  //
@@ -267,7 +259,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         }
         if (
             p.minRangeWidth < p.tickSpacing || p.maxRebalancesPerBlock == 0 || p.deviationCeilingBps == 0
-                || p.deviationCeilingBps > BPS || p.poolDeviationCeilingBps > BPS
+                || p.deviationCeilingBps > BPS || p.poolDeviationCeilingBps > BPS || p.insideMarginBps > BPS
+                || p.shortfallCeilingBps > BPS || p.swapLossCeilingBps > BPS
+                || p.swapLossCeilingBps < p.shortfallCeilingBps || p.minSwapQuotes == 0
         ) revert InvalidCaps();
 
         priceReference = p.priceReference;
@@ -281,6 +275,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         maxRebalancesPerBlock = p.maxRebalancesPerBlock;
         deviationCeilingBps = p.deviationCeilingBps;
         poolDeviationCeilingBps = p.poolDeviationCeilingBps;
+        insideMarginBps = p.insideMarginBps;
+        shortfallCeilingBps = p.shortfallCeilingBps;
+        swapLossCeilingBps = p.swapLossCeilingBps;
+        minSwapQuotes = p.minSwapQuotes;
 
         owner = p.owner;
         curator = p.curator;
@@ -321,7 +319,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     /// @notice Creates the pool at `sqrtPriceX96` and sets the range the first deposits go to.
     function initializePool(uint160 sqrtPriceX96, int24 tickLower_, int24 tickUpper_) external onlyOwner {
         if (initialized) revert AlreadyInitialized();
-        if (_rangeRefusal(tickLower_, tickUpper_) != Refusal.None) revert InvalidRange();
+        if (RebalanceLib.rangeRefusal(tickLower_, tickUpper_, tickSpacing, minRangeWidth) != Refusal.None) {
+            revert InvalidRange();
+        }
         initialized = true;
         tickLower = tickLower_;
         tickUpper = tickUpper_;
@@ -374,7 +374,11 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
     /// balances. Fees not yet collected are not counted.
     function totalAssets() external view returns (uint256 amount0, uint256 amount1) {
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        (amount0, amount1) = _amountsForLiquidity(sqrtPriceX96, tickLower, tickUpper, positionLiquidity());
+        return _totalAssets(sqrtPriceX96);
+    }
+
+    function _totalAssets(uint160 sqrtPriceX96) internal view returns (uint256 amount0, uint256 amount1) {
+        (amount0, amount1) = RebalanceLib.amountsForLiquidity(sqrtPriceX96, tickLower, tickUpper, positionLiquidity());
         (uint256 idle0, uint256 idle1) = idleBalances();
         amount0 += idle0;
         amount1 += idle1;
@@ -382,23 +386,12 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
 
     /// @notice EIP-712 digest the curator signs for `intent`.
     function hashIntent(RebalanceIntent calldata intent) public view returns (bytes32) {
-        return _hashTypedDataV4(
-            keccak256(
-                abi.encode(
-                    REBALANCE_INTENT_TYPEHASH,
-                    intent.tickLower,
-                    intent.tickUpper,
-                    intent.maxDeviationBps,
-                    intent.deadline,
-                    intent.nonce
-                )
-            )
-        );
+        return _hashTypedDataV4(keccak256(abi.encode(REBALANCE_INTENT_TYPEHASH, intent)));
     }
 
     /// @notice The pool sqrt price that equals a reference mid, zero when it cannot be represented.
     function referenceSqrtPriceX96(uint256 refMid) external view returns (uint160) {
-        return ReferencePrice.toSqrtPriceX96(refMid, baseIsCurrency0);
+        return RebalanceLib.referenceSqrtPriceX96(refMid, baseIsCurrency0);
     }
 
     //----------------------//
@@ -460,9 +453,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
 
     /// @notice Executes a curator intent, reverting `RebalanceRefused` when a check refuses it.
     function rebalance(RebalanceIntent calldata intent, bytes calldata signature) external nonReentrant {
-        Check memory check = _check(intent, signature);
-        if (check.refusal != Refusal.None) revert RebalanceRefused(check.refusal);
-        _execute(intent, check);
+        Check memory result = _check(intent, signature);
+        if (result.refusal == Refusal.None) _execute(intent, result);
+        if (result.refusal != Refusal.None) revert RebalanceRefused(result.refusal);
     }
 
     /// @notice Executes a curator intent, or records why it was refused without reverting.
@@ -473,80 +466,79 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         nonReentrant
         returns (bool executed, Refusal reason)
     {
-        Check memory check = _check(intent, signature);
-        if (check.refusal != Refusal.None) {
-            emit Refused(check.intentHash, check.refusal, check.refMid);
-            return (false, check.refusal);
+        Check memory result = _check(intent, signature);
+        if (result.refusal == Refusal.None) _execute(intent, result);
+        if (result.refusal == Refusal.None) return (true, Refusal.None);
+
+        // One record per intent and block: resubmitting a refused intent adds nothing to it.
+        if (lastRefusedBlock[result.intentHash] != block.number) {
+            lastRefusedBlock[result.intentHash] = block.number;
+            emit Refused(result.intentHash, result.refusal, result.refMid);
         }
-        _execute(intent, check);
-        return (true, Refusal.None);
+        return (false, result.refusal);
     }
 
-    /// @dev Signature and nonce first (revert), then the cheap checks, then the reference.
-    function _check(RebalanceIntent calldata intent, bytes calldata signature) internal returns (Check memory check) {
+    /// @notice The body of a rebalance that swaps, as a call this contract makes to itself so that a
+    /// failed swap undoes the removal of liquidity and can be recorded as a refusal.
+    function executeIntent(RebalanceIntent calldata intent, Check calldata result) external {
+        if (msg.sender != address(this)) revert OnlySelf();
+        _move(intent, result);
+    }
+
+    /// @dev Signature and nonce first (revert), then the rate limit, then the library's checks.
+    function _check(RebalanceIntent calldata intent, bytes calldata signature) internal returns (Check memory result) {
         if (!initialized) revert NotInitialized();
-        check.intentHash = hashIntent(intent);
-        if (!SignatureChecker.isValidSignatureNow(curator, check.intentHash, signature)) revert InvalidSignature();
+        bytes32 intentHash = hashIntent(intent);
+        if (!RebalanceLib.isValidSignature(curator, intentHash, signature)) revert InvalidSignature();
         if (intent.nonce != nonce) revert InvalidNonce(nonce);
 
-        if (block.timestamp > intent.deadline) {
-            check.refusal = Refusal.Expired;
-            return check;
-        }
-        check.refusal = _rangeRefusal(intent.tickLower, intent.tickUpper);
-        if (check.refusal != Refusal.None) return check;
         if (_lastRebalanceBlock == block.number && _rebalancesInBlock >= maxRebalancesPerBlock) {
-            check.refusal = Refusal.RateLimited;
-            return check;
+            result.refusal = Refusal.RateLimited;
+        } else {
+            RebalanceLib.PoolState memory pool;
+            (pool.sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
+            (pool.available0, pool.available1) = _totalAssets(pool.sqrtPriceX96);
+            result = RebalanceLib.check(intent, _limits(), pool);
         }
+        result.intentHash = intentHash;
+    }
 
-        // The reference calls venues this contract does not control. The lock is held, the
-        // PoolManager is not unlocked by this contract, and nothing has been written yet.
-        try priceReference.tryRead() returns (bool ok, IPriceReference.Reading memory reading) {
-            if (ok) {
-                check.refMid = reading.mid;
-                check.venuesUsed = reading.venuesUsed;
-                check.refSqrtPriceX96 = ReferencePrice.toSqrtPriceX96(reading.mid, baseIsCurrency0);
-            }
-        } catch {}
-        if (check.refSqrtPriceX96 == 0) {
-            check.refusal = Refusal.NoReference;
-            return check;
+    function _limits() internal view returns (RebalanceLib.Limits memory) {
+        return RebalanceLib.Limits({
+            priceReference: priceReference,
+            baseIsCurrency0: baseIsCurrency0,
+            token0: Currency.unwrap(currency0),
+            token1: Currency.unwrap(currency1),
+            tickSpacing: tickSpacing,
+            minRangeWidth: minRangeWidth,
+            deviationCeilingBps: deviationCeilingBps,
+            poolDeviationCeilingBps: poolDeviationCeilingBps,
+            insideMarginBps: insideMarginBps,
+            shortfallCeilingBps: shortfallCeilingBps,
+            swapLossCeilingBps: swapLossCeilingBps,
+            minSwapQuotes: minSwapQuotes
+        });
+    }
+
+    /// @dev A rebalance without a swap runs directly. One with a swap runs as a self-call: if the
+    /// venue reverts or under-delivers, everything since the checks is undone and the intent is
+    /// refused instead.
+    function _execute(RebalanceIntent calldata intent, Check memory result) internal {
+        if (intent.swapAmountIn == 0) {
+            _move(intent, result);
+            return;
         }
-
-        // The range must be centred on the reference, within the intent's bound and the deployment's.
-        check.rangeCentre = (intent.tickLower + intent.tickUpper) / 2;
-        check.rangeDeviationBps =
-            ReferencePrice.deviationBps(TickMath.getSqrtPriceAtTick(check.rangeCentre), check.refSqrtPriceX96);
-        uint256 bound = intent.maxDeviationBps < deviationCeilingBps ? intent.maxDeviationBps : deviationCeilingBps;
-        if (check.rangeDeviationBps > bound) {
-            check.refusal = Refusal.RangeOffReference;
-            return check;
-        }
-
-        // Liquidity placed around a pool price that is off the reference is sold back to whoever
-        // pushed it there. A range that does not contain the pool's price takes no such trade.
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        check.poolDeviationBps = ReferencePrice.deviationBps(sqrtPriceX96, check.refSqrtPriceX96);
-        if (
-            check.poolDeviationBps > poolDeviationCeilingBps
-                && sqrtPriceX96 > TickMath.getSqrtPriceAtTick(intent.tickLower)
-                && sqrtPriceX96 < TickMath.getSqrtPriceAtTick(intent.tickUpper)
-        ) {
-            check.refusal = Refusal.PoolOffReference;
+        try this.executeIntent(intent, result) {}
+        catch (bytes memory reason) {
+            result.refusal = bytes4(reason) == SwapShortfall.selector ? Refusal.SwapBelowFloor : Refusal.SwapFailed;
         }
     }
 
-    function _rangeRefusal(int24 lower, int24 upper) internal view returns (Refusal) {
-        if (
-            lower >= upper || lower % tickSpacing != 0 || upper % tickSpacing != 0
-                || lower < TickMath.minUsableTick(tickSpacing) || upper > TickMath.maxUsableTick(tickSpacing)
-        ) return Refusal.InvalidRange;
-        if (upper - lower < minRangeWidth) return Refusal.RangeTooNarrow;
-        return Refusal.None;
-    }
-
-    function _execute(RebalanceIntent calldata intent, Check memory check) internal {
+    /// @dev Removes the whole position, swaps if the intent says so, and puts as much of the two
+    /// balances as the pool's current price allows into the new range. What does not fit stays idle.
+    /// The venue is called between the two unlocks, with the vault's tokens in the vault and no
+    /// balance open at the PoolManager.
+    function _move(RebalanceIntent calldata intent, Check memory result) internal {
         ++nonce;
         if (_lastRebalanceBlock == block.number) {
             ++_rebalancesInBlock;
@@ -555,17 +547,36 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
             _rebalancesInBlock = 1;
         }
 
-        bytes memory result =
-            poolManager.unlock(abi.encode(Action.Rebalance, abi.encode(intent.tickLower, intent.tickUpper)));
-        (uint160 sqrtPriceX96, uint128 liquidity) = abi.decode(result, (uint160, uint128));
+        poolManager.unlock(abi.encode(Action.Remove, ""));
 
-        emit Rebalanced(check.intentHash, check.refMid, check.rangeCentre, check.venuesUsed);
+        if (intent.swapAmountIn != 0) {
+            (Currency sold, Currency bought) = intent.swapZeroForOne ? (currency0, currency1) : (currency1, currency0);
+            uint256 received = RebalanceLib.swap(
+                result.swapVenue, Currency.unwrap(sold), Currency.unwrap(bought), intent.swapAmountIn, result.swapFloor
+            );
+            emit InventorySwapped(
+                result.intentHash,
+                result.swapVenue,
+                intent.swapZeroForOne,
+                intent.swapAmountIn,
+                received,
+                result.swapQuote,
+                result.swapFloor
+            );
+        }
+
+        tickLower = intent.tickLower;
+        tickUpper = intent.tickUpper;
+        (uint160 sqrtPriceX96, uint128 liquidity) =
+            abi.decode(poolManager.unlock(abi.encode(Action.Add, "")), (uint160, uint128));
+
+        emit Rebalanced(result.intentHash, result.refMid, result.rangeCentre, result.venuesUsed);
         emit RebalanceDetail(
-            check.intentHash,
+            result.intentHash,
             intent.tickLower,
             intent.tickUpper,
-            check.rangeDeviationBps,
-            check.poolDeviationBps,
+            result.rangeDeviationBps,
+            result.poolDeviationBps,
             sqrtPriceX96,
             liquidity
         );
@@ -579,7 +590,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         (Action action, bytes memory args) = abi.decode(data, (Action, bytes));
         if (action == Action.Deposit) return _onDeposit(args);
         if (action == Action.Withdraw) return _onWithdraw(args);
-        return _onRebalance(args);
+        if (action == Action.Remove) return _onRemove();
+        return _onAdd();
     }
 
     function _onDeposit(bytes memory args) internal returns (bytes memory) {
@@ -654,43 +666,28 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         return abi.encode(amount0, amount1);
     }
 
-    /// @dev Removes the whole position, then puts as much of the vault's two balances as the pool's
-    /// current price allows into the new range. What does not fit stays idle. Only the net of the
-    /// removal and the addition moves between the PoolManager and this contract.
-    function _onRebalance(bytes memory args) internal returns (bytes memory) {
-        (int24 newLower, int24 newUpper) = abi.decode(args, (int24, int24));
-
-        int256 net0;
-        int256 net1;
+    /// @dev Takes the whole position, with the fees it earned, into the vault.
+    function _onRemove() internal returns (bytes memory) {
         uint128 liquidity = positionLiquidity();
         if (liquidity != 0) {
-            // Includes the fees the position earned.
             BalanceDelta removed = _modifyLiquidity(tickLower, tickUpper, -int256(uint256(liquidity)));
-            net0 = removed.amount0();
-            net1 = removed.amount1();
+            _resolve(currency0, removed.amount0());
+            _resolve(currency1, removed.amount1());
         }
+        return "";
+    }
 
-        tickLower = newLower;
-        tickUpper = newUpper;
-
+    /// @dev Puts as much of the vault's two balances as the pool's price allows into the current range.
+    function _onAdd() internal returns (bytes memory) {
         (uint256 idle0, uint256 idle1) = idleBalances();
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
-        uint128 newLiquidity = LiquidityAmounts.getLiquidityForAmounts(
-            sqrtPriceX96,
-            TickMath.getSqrtPriceAtTick(newLower),
-            TickMath.getSqrtPriceAtTick(newUpper),
-            idle0 + uint256(net0),
-            idle1 + uint256(net1)
-        );
-        if (newLiquidity != 0) {
-            BalanceDelta added = _modifyLiquidity(newLower, newUpper, int256(uint256(newLiquidity)));
-            net0 += added.amount0();
-            net1 += added.amount1();
+        uint128 liquidity = RebalanceLib.liquidityForAmounts(sqrtPriceX96, tickLower, tickUpper, idle0, idle1);
+        if (liquidity != 0) {
+            BalanceDelta added = _modifyLiquidity(tickLower, tickUpper, int256(uint256(liquidity)));
+            _resolve(currency0, added.amount0());
+            _resolve(currency1, added.amount1());
         }
-
-        _resolve(currency0, net0);
-        _resolve(currency1, net1);
-        return abi.encode(sqrtPriceX96, newLiquidity);
+        return abi.encode(sqrtPriceX96, liquidity);
     }
 
     //------------//
@@ -727,23 +724,5 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback {
         poolManager.sync(currency);
         IERC20(Currency.unwrap(currency)).safeTransferFrom(payer, address(poolManager), amount);
         poolManager.settle();
-    }
-
-    function _amountsForLiquidity(uint160 sqrtPriceX96, int24 lower, int24 upper, uint128 liquidity)
-        internal
-        pure
-        returns (uint256 amount0, uint256 amount1)
-    {
-        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        if (sqrtPriceX96 <= sqrtLower) {
-            amount0 = FullMath.mulDiv(uint256(liquidity) << 96, sqrtUpper - sqrtLower, uint256(sqrtUpper) * sqrtLower);
-        } else if (sqrtPriceX96 < sqrtUpper) {
-            amount0 =
-                FullMath.mulDiv(uint256(liquidity) << 96, sqrtUpper - sqrtPriceX96, uint256(sqrtUpper) * sqrtPriceX96);
-            amount1 = FullMath.mulDiv(liquidity, sqrtPriceX96 - sqrtLower, 1 << 96);
-        } else {
-            amount1 = FullMath.mulDiv(liquidity, sqrtUpper - sqrtLower, 1 << 96);
-        }
     }
 }

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {IPriceReference} from "../../src/interfaces/IPriceReference.sol";
+import {IPropAMM} from "../../src/interfaces/IPropAMM.sol";
 
 /// @notice A reference whose answer the test sets, and that can try to re-enter its caller.
 contract MockReference is IPriceReference {
@@ -44,7 +45,32 @@ contract MockReference is IPriceReference {
         reenterData = data;
     }
 
-    function tryRead() external returns (bool ok, Reading memory reading) {
+    address public swapVenue;
+    uint256 public swapQuotes = 2;
+    /// @dev Added to the venue's own quote, in basis points: a quote the venue will not honour.
+    uint256 public quoteMarkupBps;
+
+    function setSwapVenue(address venue, uint256 quotes) external {
+        swapVenue = venue;
+        swapQuotes = quotes;
+    }
+
+    function setQuoteMarkupBps(uint256 markupBps) external {
+        quoteMarkupBps = markupBps;
+    }
+
+    /// @dev The best quote is whatever the configured venue quotes for the size.
+    function tryReadWithQuote(address tokenIn, uint256 amountIn)
+        external
+        returns (bool ok, Reading memory reading, Quote memory best)
+    {
+        (ok, reading) = tryRead();
+        if (!ok || swapVenue == address(0)) return (ok, reading, best);
+        uint256 amountOut = IPropAMM(swapVenue).quote(tokenIn, tokenIn == base ? quote : base, amountIn);
+        best = Quote(swapVenue, amountOut + amountOut * quoteMarkupBps / 10_000, swapQuotes);
+    }
+
+    function tryRead() public returns (bool ok, Reading memory reading) {
         ++reads;
         if (reenterTarget != address(0)) {
             (, reenterResult) = reenterTarget.call(reenterData);

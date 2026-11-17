@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
+import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 
 /// @notice Share accounting under arbitrary deposits, swaps, rebalances and withdrawals.
@@ -48,7 +49,7 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
         if (total0 == 0 || total1 == 0) return;
         ref.setMid(_poolMid());
         int24 halfWidth = int24(int256(bound(seed, 5, 100))) * SPACING;
-        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(ref.mid()), halfWidth);
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(ref.mid()), halfWidth);
         hook.rebalance(intent, _sign(intent));
         vm.roll(block.number + 1);
     }
