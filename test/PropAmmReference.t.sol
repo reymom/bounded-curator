@@ -253,6 +253,63 @@ contract PropAmmReferenceTest is Test {
         assertLt(used, 2 * uint256(VENUE_GAS));
     }
 
+    /// @dev Two honest venues a basis point apart and two quoting together 100 bps above them, at
+    /// a tolerance of 50. The median of the four is half way, which keeps the pair and one honest
+    /// venue; around the median of those three the honest one is 100 bps off. What is left is the
+    /// pair, and two venues are not a reference. Filtering once returned the pair's price.
+    function test_read_halfTheVenuesCannotCarryTheMedian() public {
+        uint256 high = PX + _bps(PX, 100);
+        uint256[] memory mids = new uint256[](4);
+        (mids[0], mids[1], mids[2], mids[3]) = (PX - _bps(PX, 1), PX, high, high);
+        _deploy(mids);
+
+        vm.expectRevert(abi.encodeWithSelector(PropAmmReference.InsufficientVenues.selector, 4, 2, 3));
+        ref.read();
+        (bool ok, IPriceReference.Reading memory r) = ref.tryRead();
+        assertFalse(ok);
+        assertEq(r.venuesUsed, 2);
+    }
+
+    /// @dev With a third honest venue the median of all five is honest, the pair drops in the
+    /// first pass and the second changes nothing.
+    function test_read_outliersDropAndTheRestStand() public {
+        uint256 high = PX + _bps(PX, 100);
+        _deploy(_mids(PX - _bps(PX, 1), PX, PX + _bps(PX, 1), high, high));
+        PropAmmReference.Reading memory r = ref.read();
+        assertEq(r.venuesUsed, 3);
+        assertApproxEqAbs(r.mid, PX, 1);
+    }
+
+    /// @dev A chain of venues each within the tolerance of the next: the two ends are outside
+    /// the tolerance of the median and drop, and the three left stand.
+    function test_read_chainOfVenuesKeepsItsMiddle() public {
+        _deploy(_mids(PX - _bps(PX, 80), PX - _bps(PX, 40), PX, PX + _bps(PX, 45), PX + _bps(PX, 95)));
+        PropAmmReference.Reading memory r = ref.read();
+        assertEq(r.venuesUsed, 3);
+        assertApproxEqAbs(r.mid, PX, 1);
+    }
+
+    function testFuzz_read_survivorsAreWithinTheToleranceOfTheMid(uint256[5] memory offsets) public {
+        uint256[] memory mids = new uint256[](5);
+        for (uint256 i; i < 5; ++i) {
+            mids[i] = PX - _bps(PX, 300) + _bps(PX, bound(offsets[i], 0, 600));
+        }
+        _deploy(mids);
+        (, IPriceReference.Reading memory r) = ref.tryRead();
+        if (r.venuesUsed == 0) return;
+
+        // Count the venues within the tolerance of the mid returned: all the survivors are.
+        uint256 within;
+        for (uint256 i; i < 5; ++i) {
+            uint256 distance = mids[i] > r.mid ? mids[i] - r.mid : r.mid - mids[i];
+            if (distance <= _bps(r.mid, MAX_DEVIATION_BPS) + 2) ++within;
+        }
+        assertGe(within, r.venuesUsed);
+        // The best bid and ask come from survivors, so they are that close as well.
+        assertLe(r.bestBid, r.mid + _bps(r.mid, MAX_DEVIATION_BPS) + 2);
+        assertGe(r.bestAsk + _bps(r.mid, MAX_DEVIATION_BPS) + 2, r.mid);
+    }
+
     function test_read_skipsAddressWithoutCode() public {
         _deploy(_mids(PX, PX + 1e6, PX - 1e6));
         address[] memory list = ref.venues();

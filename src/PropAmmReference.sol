@@ -13,9 +13,10 @@ interface IERC20Balance {
 /// @notice A price for one token pair read from proprietary AMMs in the block being executed.
 /// @dev Each configured venue is asked for a two-sided quote: the quote-token amount it pays for
 /// `baseAmount` of the base token (bid), and the base-token amount it pays for that same quote-token
-/// amount (ask). A venue's mid is the average of the two prices. The reference is the median of the
-/// mids of the venues that stay within `maxDeviationBps` of the median of all of them, and it only
-/// exists when at least `minVenues` of them do.
+/// amount (ask). A venue's mid is the average of the two prices. Venues further than
+/// `maxDeviationBps` from the median are dropped, and again around the median of those left, until
+/// none is: the reference is the median of a set of venues that are all within `maxDeviationBps` of
+/// it, and it only exists when that set has at least `minVenues`.
 ///
 /// Prices are quote-token raw units per base-token raw unit, scaled by 1e18 (`PRICE_SCALE`).
 ///
@@ -213,15 +214,27 @@ contract PropAmmReference is IPriceReference {
         }
         if (quoted == 0) return (reading, 0, survivors);
 
-        // Survivors are a contiguous run [lo, hi) of the sorted mids around the median. With an even
-        // count the median lies between the two middle mids and both can be out of tolerance, which
-        // leaves the run empty.
-        uint256 median = _median(book.mids, 0, quoted);
-        uint256 tolerance = median * cfg.maxDeviationBps / BPS;
+        // Survivors are a contiguous run [lo, hi) of the sorted mids around the median. Dropping
+        // an outlier moves the median, so the run is filtered again around its own median until
+        // nothing more drops: every survivor is then within the tolerance of the price returned.
+        // One pass around the median of all would let half the venues, quoting together, pull it
+        // to the edge of the tolerance, drop the honest venue furthest from them and move it again.
+        // Each pass drops a venue or is the last. With an even count the median lies between the
+        // two middle mids and both can be out of tolerance, which leaves the run empty.
         uint256 lo;
-        while (lo < quoted && book.mids[lo] < median && median - book.mids[lo] > tolerance) ++lo;
         uint256 hi = quoted;
-        while (hi > lo && book.mids[hi - 1] > median && book.mids[hi - 1] - median > tolerance) --hi;
+        while (hi > lo) {
+            uint256 median = _median(book.mids, lo, hi);
+            uint256 tolerance = median * cfg.maxDeviationBps / BPS;
+            uint256 newLo = lo;
+            while (newLo < hi && book.mids[newLo] < median && median - book.mids[newLo] > tolerance) ++newLo;
+            uint256 newHi = hi;
+            while (newHi > newLo && book.mids[newHi - 1] > median && book.mids[newHi - 1] - median > tolerance) {
+                --newHi;
+            }
+            if (newLo == lo && newHi == hi) break;
+            (lo, hi) = (newLo, newHi);
+        }
         if (hi == lo) return (reading, quoted, survivors);
 
         reading.venuesUsed = hi - lo;
