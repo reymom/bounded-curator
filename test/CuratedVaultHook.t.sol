@@ -10,7 +10,8 @@ import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
-import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
@@ -795,6 +796,23 @@ contract CuratedVaultHookTest is VaultSetup {
         (uint256 after0, uint256 after1) = _balances(address(this));
         assertEq(after0, before0);
         assertEq(after1, before1);
+    }
+
+    /// @dev A pool price one unit under the top of the new range: currency0 alone would buy more
+    /// liquidity than a pool can hold, while currency1 bounds it as always.
+    function test_pushedPool_priceAtTheEdgeOfTheNewRangeDoesNotBlockIt() public {
+        _seed(alice);
+        int24 centre = _refTick(MID);
+        ref.setMid(_midAtTick(centre + 5));
+        ICuratedVault.RebalanceIntent memory intent = _intent(centre - 20, 50);
+
+        uint160 edge = TickMath.getSqrtPriceAtTick(intent.tickUpper) - 1;
+        swapRouter.swap(poolKey, SwapParams(false, -int256(1e30), edge), PoolSwapTest.TestSettings(false, false), "");
+        assertLe(_poolDeviationBps(), POOL_DEVIATION_CEILING_BPS);
+
+        hook.rebalance(intent, _sign(intent));
+        assertEq(hook.tickUpper(), intent.tickUpper);
+        assertGt(hook.positionLiquidity(), 0);
     }
 
     //-------------//

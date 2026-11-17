@@ -4,7 +4,6 @@ pragma solidity ^0.8.26;
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
-import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -24,6 +23,9 @@ library RebalanceLib {
 
     uint256 internal constant BPS = 10_000;
     uint256 internal constant PRICE_SCALE = 1e18;
+    uint256 internal constant Q96 = 1 << 96;
+    /// @dev The most liquidity one `modifyLiquidity` call takes: its delta is an int128.
+    uint128 internal constant MAX_LIQUIDITY = uint128(type(int128).max);
 
     /// @notice The vault's deployment constants, as the checks need them.
     struct Limits {
@@ -223,15 +225,51 @@ library RebalanceLib {
         return ReferencePrice.toSqrtPriceX96(refMid, baseIsCurrency0);
     }
 
-    /// @notice The most liquidity `amount0` and `amount1` buy in `[lower, upper]` at `sqrtPriceX96`.
+    /// @notice The most liquidity `amount0` and `amount1` buy in `[lower, upper]` at `sqrtPriceX96`,
+    /// rounded down and capped at the most a pool takes in one call.
+    /// @dev Never reverts for a valid range. Inside the range the smaller of the two sides counts,
+    /// so a side that alone would buy more than 128 bits of liquidity (a price one unit from an
+    /// end of the range does that) saturates instead of failing the other.
     function liquidityForAmounts(uint160 sqrtPriceX96, int24 lower, int24 upper, uint256 amount0, uint256 amount1)
         external
         pure
         returns (uint128)
     {
-        return LiquidityAmounts.getLiquidityForAmounts(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), amount0, amount1
-        );
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        uint256 liquidity;
+        if (sqrtPriceX96 <= sqrtLower) {
+            liquidity = _liquidityForAmount0(sqrtLower, sqrtUpper, amount0);
+        } else if (sqrtPriceX96 < sqrtUpper) {
+            liquidity = _liquidityForAmount0(sqrtPriceX96, sqrtUpper, amount0);
+            uint256 liquidity1 = _liquidityForAmount1(sqrtLower, sqrtPriceX96, amount1);
+            if (liquidity1 < liquidity) liquidity = liquidity1;
+        } else {
+            liquidity = _liquidityForAmount1(sqrtLower, sqrtUpper, amount1);
+        }
+        return liquidity > MAX_LIQUIDITY ? MAX_LIQUIDITY : uint128(liquidity);
+    }
+
+    /// @dev `amount0 * sqrtA * sqrtB / (sqrtB - sqrtA)`, for `sqrtA < sqrtB`.
+    function _liquidityForAmount0(uint160 sqrtA, uint160 sqrtB, uint256 amount0) private pure returns (uint256) {
+        return _mulDivSaturating(amount0, FullMath.mulDiv(sqrtA, sqrtB, Q96), sqrtB - sqrtA);
+    }
+
+    /// @dev `amount1 / (sqrtB - sqrtA)`, for `sqrtA < sqrtB`.
+    function _liquidityForAmount1(uint160 sqrtA, uint160 sqrtB, uint256 amount1) private pure returns (uint256) {
+        return _mulDivSaturating(amount1, Q96, sqrtB - sqrtA);
+    }
+
+    /// @dev `x * y / d` rounded down, or `type(uint256).max` when it does not fit 256 bits. `d` is not zero.
+    function _mulDivSaturating(uint256 x, uint256 y, uint256 d) private pure returns (uint256) {
+        unchecked {
+            // The high word of the 512-bit product, as in FullMath: the quotient fits when it is below `d`.
+            uint256 mm = mulmod(x, y, type(uint256).max);
+            uint256 low = x * y;
+            uint256 high = mm - low - (mm < low ? 1 : 0);
+            if (high >= d) return type(uint256).max;
+        }
+        return FullMath.mulDiv(x, y, d);
     }
 
     /// @notice The principal of `liquidity` in `[lower, upper]` at `sqrtPriceX96`, rounded down.

@@ -5,6 +5,7 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {RebalanceLib} from "../src/libraries/RebalanceLib.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
@@ -196,5 +197,45 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
         if (sqrtPriceX96 <= sqrtLower) assertEq(amount1, 0);
         if (sqrtPriceX96 >= sqrtUpper) assertEq(amount0, 0);
         assertLe(RebalanceLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1), liquidity);
+    }
+
+    /// @dev The periphery's arithmetic, which reverts when either side alone exceeds 128 bits.
+    function peripheryLiquidity(uint160 sqrtPriceX96, uint160 sqrtLower, uint160 sqrtUpper, uint256 a0, uint256 a1)
+        external
+        pure
+        returns (uint128)
+    {
+        return LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, a0, a1);
+    }
+
+    /// @dev The liquidity two balances buy is computed for every range, price and pair of amounts,
+    /// never above what a pool takes, and equal to the periphery's wherever that one answers.
+    function testFuzz_liquidityForAmountsHoldsForAnyInput(
+        int24 lower,
+        int24 upper,
+        uint160 sqrtPriceX96,
+        uint256 amount0,
+        uint256 amount1,
+        bool atTheEdge
+    ) public view {
+        lower = int24(bound(lower, TickMath.MIN_TICK, TickMath.MAX_TICK - 1));
+        upper = int24(bound(upper, lower + 1, TickMath.MAX_TICK));
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        sqrtPriceX96 = atTheEdge
+            ? uint160(bound(sqrtPriceX96, sqrtUpper - 2, sqrtUpper))
+            : uint160(bound(sqrtPriceX96, TickMath.MIN_SQRT_PRICE, TickMath.MAX_SQRT_PRICE - 1));
+
+        uint128 liquidity = RebalanceLib.liquidityForAmounts(sqrtPriceX96, lower, upper, amount0, amount1);
+        assertLe(liquidity, uint128(type(int128).max));
+
+        try this.peripheryLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, amount0, amount1) returns (uint128 expected) {
+            assertEq(liquidity, expected > uint128(type(int128).max) ? uint128(type(int128).max) : expected);
+        } catch {}
+
+        // What it costs is never more than what was offered.
+        (uint256 cost0, uint256 cost1) = RebalanceLib.amountsForLiquidity(sqrtPriceX96, lower, upper, liquidity);
+        assertLe(cost0, amount0);
+        assertLe(cost1, amount1);
     }
 }
