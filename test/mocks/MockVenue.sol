@@ -45,6 +45,9 @@ contract MockVenue is IPropAMM {
 
     function quote(address tokenIn, address, uint256 amountIn) external returns (uint256 amountOut) {
         ++calls;
+        if (reenterOnQuote && reenterTarget != address(0)) {
+            (, reenterResult) = reenterTarget.call(reenterData);
+        }
         Mode m = mode;
         bool selling = tokenIn == base;
 
@@ -108,6 +111,13 @@ contract MockVenue is IPropAMM {
     function setReentry(address target, bytes calldata data) external {
         reenterTarget = target;
         reenterData = data;
+    }
+
+    bool public reenterOnQuote;
+
+    /// @dev Make that call during quotes as well.
+    function setReenterOnQuote(bool reenterOnQuote_) external {
+        reenterOnQuote = reenterOnQuote_;
     }
 
     /// @dev Pays from its own balance of `tokenOut`. Reports the full quote whatever it delivers,

@@ -3,7 +3,12 @@ pragma solidity ^0.8.26;
 
 import {Vm} from "forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
@@ -14,6 +19,8 @@ import {VaultSetup} from "./utils/VaultSetup.sol";
 /// @notice The inventory swap of a rebalance, the floor it must clear, the `Inside` bound mode and
 /// the refusal record, on a local PoolManager with a mock reference and a mock venue.
 contract CuratedVaultHookSwapTest is VaultSetup {
+    using StateLibrary for IPoolManager;
+
     event InventorySwapped(
         bytes32 indexed intentHash,
         address indexed venue,
@@ -271,6 +278,67 @@ contract CuratedVaultHookSwapTest is VaultSetup {
         ICuratedVault.RebalanceIntent memory intent = _swapIntent();
         hook.rebalance(intent, _sign(intent));
         assertEq(venue.reenterResult(), abi.encodeWithSelector(CuratedVaultHook.Reentrancy.selector));
+    }
+
+    /// @dev A trade of the pool's price to `tick`, as calldata for a venue to send to the router.
+    function _pushTo(int24 tick) internal view returns (bytes memory) {
+        SwapParams memory params = SwapParams(true, -int256(1e30), TickMath.getSqrtPriceAtTick(tick));
+        return abi.encodeCall(swapRouter.swap, (poolKey, params, PoolSwapTest.TestSettings(false, false), ""));
+    }
+
+    function _venueTradesThePool() internal {
+        vm.startPrank(address(venue));
+        token0.approve(address(swapRouter), type(uint256).max);
+        token1.approve(address(swapRouter), type(uint256).max);
+        vm.stopPrank();
+        venue.setReentry(address(swapRouter), _pushTo(_refTick(MID) - 250));
+    }
+
+    /// @dev While the venue fills the swap the vault's liquidity is out of the pool, and the pool's
+    /// price moves for nothing. Liquidity is not put back at a price the checks did not see.
+    function test_swap_venueThatMovesThePoolDuringTheFillIsRefused() public {
+        _venueTradesThePool();
+        (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
+
+        _refused(_swapIntent(), ICuratedVault.Refusal.SwapFailed);
+        (uint160 sqrtPriceAfter,,,) = manager.getSlot0(poolKey.toId());
+        assertEq(sqrtPriceAfter, sqrtPriceX96);
+    }
+
+    /// @dev The same during the quote, which is a call like any other and comes after the pool's
+    /// price was read. That trade is a swap against the vault's old range and stands; the
+    /// rebalance does not happen.
+    function test_swap_venueThatMovesThePoolDuringTheQuoteIsRefused() public {
+        _venueTradesThePool();
+        venue.setReenterOnQuote(true);
+        ICuratedVault.RebalanceIntent memory intent = _swapIntent();
+        bytes memory signature = _sign(intent);
+        Snapshot memory before = _snapshot();
+
+        (bool executed, ICuratedVault.Refusal reason) = hook.tryRebalance(intent, signature);
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(ICuratedVault.Refusal.SwapFailed));
+        assertEq(hook.tickLower(), before.tickLower);
+        assertEq(hook.tickUpper(), before.tickUpper);
+        assertEq(hook.positionLiquidity(), before.liquidity);
+        assertEq(hook.nonce(), before.nonce);
+    }
+
+    /// @dev Without a swap there is no call to undo into a refusal: the rebalance reverts.
+    function test_rebalance_referenceThatMovesThePoolDuringTheReadReverts() public {
+        token0.transfer(address(ref), 1e24);
+        vm.prank(address(ref));
+        token0.approve(address(swapRouter), type(uint256).max);
+        ref.setReentry(address(swapRouter), _pushTo(_refTick(MID) - 250));
+
+        ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+        Snapshot memory before = _snapshot();
+        vm.expectRevert(ICuratedVault.PoolPriceMoved.selector);
+        hook.rebalance(intent, signature);
+        vm.expectRevert(ICuratedVault.PoolPriceMoved.selector);
+        hook.tryRebalance(intent, signature);
+        _assertUntouched(before);
     }
 
     function test_executeIntent_onlyTheVaultItself() public {

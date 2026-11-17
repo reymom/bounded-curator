@@ -89,6 +89,7 @@ library RebalanceLib {
         // it, for less than they sold the same inventory into the old range. Whoever submits can
         // trade the pool back first: that is arbitrage where there is liquidity and free where
         // there is none.
+        result.poolSqrtPriceX96 = pool.sqrtPriceX96;
         result.poolDeviationBps = ReferencePrice.deviationBps(pool.sqrtPriceX96, result.refSqrtPriceX96);
         if (result.poolDeviationBps > limits.poolDeviationCeilingBps) {
             result.refusal = ICuratedVault.Refusal.PoolOffReference;

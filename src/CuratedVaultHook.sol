@@ -539,7 +539,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     /// @dev Removes the whole position, swaps if the intent says so, and puts as much of the two
     /// balances as the pool's current price allows into the new range. What does not fit stays idle.
     /// The venue is called between the two unlocks, with the vault's tokens in the vault and no
-    /// balance open at the PoolManager.
+    /// balance open at the PoolManager. Reverts when the pool's price is not the one the checks saw.
     function _move(RebalanceIntent calldata intent, Check memory result) internal {
         ++nonce;
         if (_lastRebalanceBlock == block.number) {
@@ -571,6 +571,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         tickUpper = intent.tickUpper;
         (uint160 sqrtPriceX96, uint128 liquidity) =
             abi.decode(poolManager.unlock(abi.encode(Action.Add, "")), (uint160, uint128));
+        // The reference's venues were called after the pool's price was read, and the swap's venue
+        // while the pool held none of the vault's liquidity, when its price moves for nothing.
+        if (sqrtPriceX96 != result.poolSqrtPriceX96) revert PoolPriceMoved();
 
         emit Rebalanced(result.intentHash, result.refMid, result.rangeCentre, result.venuesUsed);
         emit RebalanceDetail(

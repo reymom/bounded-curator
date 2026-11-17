@@ -59,6 +59,7 @@ interface ICuratedVault {
     /// @notice What the checks of an intent found. Zero where they stopped before reading it.
     /// @param rangeDeviationBps `Centre` mode: distance of the range's centre from the reference.
     /// `Inside` mode: the smaller of the reference's distances to the two ends of the range.
+    /// @param poolSqrtPriceX96 The pool's price the checks ran at.
     /// @param swapQuote Best exact-size quote among the venues behind the reference.
     /// @param swapFloor Least the swap must deliver: the quote less the accepted shortfall.
     struct Check {
@@ -70,6 +71,7 @@ interface ICuratedVault {
         int24 rangeCentre;
         uint256 rangeDeviationBps;
         uint256 poolDeviationBps;
+        uint160 poolSqrtPriceX96;
         address swapVenue;
         uint256 swapQuote;
         uint256 swapFloor;
@@ -79,4 +81,6 @@ interface ICuratedVault {
     error SwapShortfall(uint256 received, uint256 floor);
     /// @notice A venue swap took more of the sold token than was sent to it.
     error SwapOverspent();
+    /// @notice The pool's price changed between the checks and the placing of the new range.
+    error PoolPriceMoved();
 }
