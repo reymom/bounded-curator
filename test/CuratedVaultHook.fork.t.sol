@@ -47,19 +47,25 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
 
     Fixture fixture;
     PropAmmReference reference5;
+    MockVenue mockVenue;
 
     function setUp() public {
         fixture = _loadFixture(FIXTURE);
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
 
-        address[] memory venues = new address[](5);
+        // A sixth venue of the test's own, silent until a test switches it on: the venues of a
+        // reference are fixed when it is deployed.
+        mockVenue = new MockVenue(WETH, FIXTURE_MID, FIXTURE_MID + FIXTURE_MID * 2 / 10_000);
+        mockVenue.setMode(MockVenue.Mode.Revert);
+
+        address[] memory venues = new address[](6);
+        venues[5] = address(mockVenue);
         venues[0] = 0x77047Af6CD8f7f84d96A020a2833d24916b75FDE; // Stelaxis
         venues[1] = 0x4367985A63063fc970b009c6E599e9225181f551; // Goliath
         venues[2] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
         venues[3] = 0x20861433D9119B866EEB398cb1ad46652A3cF953; // TaurusFi
         venues[4] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
-        reference5 =
-            new PropAmmReference(address(this), WETH, USDC, 1 ether, venues, PropAmmReference.Config(50, 3, 350_000));
+        reference5 = new PropAmmReference(WETH, USDC, 1 ether, venues, PropAmmReference.Config(50, 3, 350_000));
 
         // USDC sorts below WETH: it is currency0, and the reference's base (WETH) is currency1.
         manager = IPoolManager(POOL_MANAGER);
@@ -303,19 +309,13 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         console2.log("WETH for 9,000 USDC: received, value at the reference mid", wethAfter - wethBefore, atMid);
     }
 
-    /// @dev A sixth venue in line with the others at 1 WETH, that quotes the size best and has the
-    /// inventory to fill it.
+    /// @dev The sixth venue starts quoting: in line with the others at 1 WETH, best for the size,
+    /// with the inventory to fill it.
     function _addMockVenue() internal returns (MockVenue venue) {
-        venue = new MockVenue(WETH, FIXTURE_MID, FIXTURE_MID + FIXTURE_MID * 2 / 10_000);
+        venue = mockVenue;
         deal(USDC, address(venue), 1_000_000e6);
         deal(WETH, address(venue), 1_000 ether);
-        address[] memory five = reference5.venues();
-        address[] memory six = new address[](6);
-        for (uint256 i; i < 5; ++i) {
-            six[i] = five[i];
-        }
-        six[5] = address(venue);
-        reference5.setVenues(six);
+        venue.setMode(MockVenue.Mode.Honest);
     }
 
     /// @dev b) The curator signs for a fill 1% under the makers' quote. The deployment allows 10 bps,
@@ -386,13 +386,8 @@ contract CuratedVaultHookForkTest is TitanFixture, VaultSetup {
         assertEq(hook.nonce(), 0);
         assertEq(IERC20(WETH).balanceOf(address(venue)), 1_000 ether, "the venue kept the vault's WETH");
 
-        // The owner of the reference drops the venue; the same intent fills at a real one.
-        address[] memory six = reference5.venues();
-        address[] memory five = new address[](5);
-        for (uint256 i; i < 5; ++i) {
-            five[i] = six[i];
-        }
-        reference5.setVenues(five);
+        // The venue stops quoting; the same intent fills at a real one.
+        venue.setMode(MockVenue.Mode.Revert);
         (executed,) = hook.tryRebalance(intent, signature);
         assertTrue(executed);
     }

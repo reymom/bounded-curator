@@ -32,8 +32,10 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
     pool. A swap that fails or falls short undoes the whole rebalance.
   - Fixed at deployment, above any signature: minimum range width, rebalances per block, the
     distance bounds for the range and for the pool's price, the largest shortfall a curator may
-    sign for, the largest distance of a swap's floor below the reference mid, and how many venues
-    must quote a swap's size.
+    sign for, the largest distance of a swap's floor below the reference mid, how many venues
+    must quote a swap's size, and the reference itself with its venues and parameters.
+  - Not fixed: the owner of the vault appoints the curator and can replace it at any time. A
+    curator, whoever appoints it, signs within the bounds above and cannot widen them.
 - `src/libraries/RebalanceLib.sol`: the checks of an intent, the floor arithmetic, the venue swap
   with its balance check, and the position arithmetic (the principal of a position by the pool's
   own `SqrtPriceMath`, the liquidity two balances buy without reverting for any range or price).
@@ -47,6 +49,9 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
   requires `minVenues` survivors, and returns the mid, the best bid, the best ask and the number of
   venues used. `bestQuote` and `tryReadWithQuote` add the best quote for an exact size among the
   surviving venues. Venue calls are gas-capped and a venue that reverts or answers nonsense is dropped.
+  The venues, the quorum, the tolerance and the gas cap are constructor arguments. The contract has
+  no owner and no function that changes them: another venue set is another reference, and a vault
+  for it is another vault.
 - `script/Deploy.s.sol`: deploys reference, hook and pool on a local fork (see `script/README.md`).
 - `script/scan_mined_state.py`: which venues quote on mined blocks and whether the reference forms,
   by plain `eth_call`; results of two scans in `script/scans/`.

@@ -22,6 +22,10 @@ interface IERC20Balance {
 /// Venue quotes are state-mutating calls into contracts this one does not control, so every call is
 /// gas-capped, a failed or malformed answer only drops that venue, and the token balances this
 /// contract holds are required not to fall across a read.
+///
+/// The venues and the aggregation parameters are fixed at deployment and nobody can change them: a
+/// vault that points at this contract is bound by exactly this venue set, quorum and tolerance. A
+/// different set is a different reference, and a vault for it a different vault.
 contract PropAmmReference is IPriceReference {
     /// @dev The two-sided answers of one read, sorted by mid.
     struct Book {
@@ -56,15 +60,14 @@ contract PropAmmReference is IPriceReference {
     /// @notice The base-token amount every venue is asked to price.
     uint256 public immutable baseAmount;
 
-    address public owner;
+    /// @notice The aggregation parameters. Written once, by the constructor.
     Config public config;
+    /// @dev Written once, by the constructor.
     address[] internal _venues;
 
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event VenuesSet(address[] venues);
     event ConfigSet(uint16 maxDeviationBps, uint8 minVenues, uint32 venueGasLimit);
 
-    error NotOwner();
     error ZeroAddress();
     error InvalidPair();
     error InvalidBaseAmount();
@@ -81,31 +84,30 @@ contract PropAmmReference is IPriceReference {
     /// @notice A venue quote reduced a token balance held by this contract.
     error BalanceConsumed(address token);
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
-        _;
-    }
-
-    constructor(
-        address owner_,
-        address base_,
-        address quote_,
-        uint256 baseAmount_,
-        address[] memory venues_,
-        Config memory config_
-    ) {
-        if (owner_ == address(0) || base_ == address(0) || quote_ == address(0)) {
-            revert ZeroAddress();
-        }
+    constructor(address base_, address quote_, uint256 baseAmount_, address[] memory venues_, Config memory config_) {
+        if (base_ == address(0) || quote_ == address(0)) revert ZeroAddress();
         if (base_ == quote_) revert InvalidPair();
         if (baseAmount_ == 0 || baseAmount_ > MAX_AMOUNT) revert InvalidBaseAmount();
         base = base_;
         quote = quote_;
         baseAmount = baseAmount_;
-        owner = owner_;
-        emit OwnershipTransferred(address(0), owner_);
-        _setVenues(venues_);
-        _setConfig(config_);
+
+        uint256 n = venues_.length;
+        if (n > MAX_VENUES) revert TooManyVenues();
+        for (uint256 i; i < n; ++i) {
+            if (venues_[i] == address(0)) revert ZeroAddress();
+            for (uint256 j; j < i; ++j) {
+                if (venues_[j] == venues_[i]) revert DuplicateVenue(venues_[i]);
+            }
+        }
+        _venues = venues_;
+        emit VenuesSet(venues_);
+
+        if (config_.minVenues == 0 || config_.maxDeviationBps > BPS || config_.venueGasLimit == 0) {
+            revert InvalidConfig();
+        }
+        config = config_;
+        emit ConfigSet(config_.maxDeviationBps, config_.minVenues, config_.venueGasLimit);
     }
 
     //----------//
@@ -175,45 +177,6 @@ contract PropAmmReference is IPriceReference {
 
     function venues() external view returns (address[] memory) {
         return _venues;
-    }
-
-    //---------//
-    // Config  //
-    //---------//
-
-    function setVenues(address[] calldata venues_) external onlyOwner {
-        _setVenues(venues_);
-    }
-
-    function setConfig(Config calldata config_) external onlyOwner {
-        _setConfig(config_);
-    }
-
-    function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner == address(0)) revert ZeroAddress();
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
-    }
-
-    function _setVenues(address[] memory venues_) internal {
-        uint256 n = venues_.length;
-        if (n > MAX_VENUES) revert TooManyVenues();
-        for (uint256 i; i < n; ++i) {
-            if (venues_[i] == address(0)) revert ZeroAddress();
-            for (uint256 j; j < i; ++j) {
-                if (venues_[j] == venues_[i]) revert DuplicateVenue(venues_[i]);
-            }
-        }
-        _venues = venues_;
-        emit VenuesSet(venues_);
-    }
-
-    function _setConfig(Config memory config_) internal {
-        if (config_.minVenues == 0 || config_.maxDeviationBps > BPS || config_.venueGasLimit == 0) {
-            revert InvalidConfig();
-        }
-        config = config_;
-        emit ConfigSet(config_.maxDeviationBps, config_.minVenues, config_.venueGasLimit);
     }
 
     //------------//

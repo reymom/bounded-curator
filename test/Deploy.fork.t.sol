@@ -34,7 +34,6 @@ contract DeployForkTest is TitanFixture {
         );
         assertEq(address(hook.priceReference()), address(priceReference));
         assertEq(hook.owner(), address(script));
-        assertEq(priceReference.owner(), address(script));
         assertEq(priceReference.venues().length, 5);
         assertFalse(hook.baseIsCurrency0());
 

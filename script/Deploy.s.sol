@@ -40,11 +40,10 @@ contract Deploy is Script {
         vm.stopBroadcast();
     }
 
-    /// @notice The deployment itself, with `deployer` as owner of the reference and of the hook.
+    /// @notice The deployment itself, with `deployer` as owner of the hook. The reference has no owner.
     /// @dev The caller of the contracts must be `deployer`: the broadcaster in `run`, this contract in a test.
     function deploy(address deployer) public returns (PropAmmReference priceReference, CuratedVaultHook hook) {
         priceReference = new PropAmmReference(
-            deployer,
             WETH,
             USDC,
             vm.envOr("REFERENCE_BASE_AMOUNT", uint256(1 ether)),

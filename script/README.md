@@ -33,7 +33,8 @@ forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --u
   --sender 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 ```
 
-The sender becomes owner of the reference and of the hook, and curator unless `CURATOR` is set. The
+The sender becomes owner of the hook, and curator unless `CURATOR` is set. The reference has no
+owner: its venues and parameters are the ones it is deployed with. The
 caps (`DEVIATION_CEILING_BPS`, `SHORTFALL_CEILING_BPS`, …) and the venue list (`VENUES`,
 comma-separated) have defaults in the script and environment overrides.
 

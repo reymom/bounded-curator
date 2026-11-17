@@ -92,9 +92,7 @@ contract MinedStateForkTest is VaultSetup {
     function _forkAt(uint256 blockNumber) internal {
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), blockNumber);
         assertEq(block.number, blockNumber);
-        priceReference = new PropAmmReference(
-            address(this), WETH, USDC, 1 ether, _venues(), PropAmmReference.Config(50, 3, 600_000)
-        );
+        priceReference = new PropAmmReference(WETH, USDC, 1 ether, _venues(), PropAmmReference.Config(50, 3, 600_000));
         console2.log("block, timestamp:", block.number, block.timestamp);
     }
 
@@ -103,9 +101,7 @@ contract MinedStateForkTest is VaultSetup {
     function _forkAtTransaction(bytes32 transaction, uint256 blockNumber) internal {
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), transaction);
         assertEq(block.number, blockNumber);
-        priceReference = new PropAmmReference(
-            address(this), WETH, USDC, 1 ether, _venues(), PropAmmReference.Config(50, 3, 600_000)
-        );
+        priceReference = new PropAmmReference(WETH, USDC, 1 ether, _venues(), PropAmmReference.Config(50, 3, 600_000));
         console2.log("block, timestamp:", block.number, block.timestamp);
     }
 
@@ -297,8 +293,8 @@ contract MinedStateForkTest is VaultSetup {
         assertFalse(ok);
         assertEq(reading.venuesUsed, 2);
 
-        // With a quorum of two the same read is a reference.
-        priceReference.setConfig(PropAmmReference.Config(50, 2, 600_000));
+        // A reference deployed with a quorum of two reads one here.
+        priceReference = new PropAmmReference(WETH, USDC, 1 ether, _venues(), PropAmmReference.Config(50, 2, 600_000));
         (ok, reading) = _read();
         assertTrue(ok);
         assertEq(reading.mid, 2_431_641_112);

@@ -33,14 +33,12 @@ contract PropAmmReferenceTest is Test {
             venues.push(venue);
             list[i] = address(venue);
         }
-        ref = new PropAmmReference(
-            address(this),
-            address(base),
-            address(quote),
-            BASE_AMOUNT,
-            list,
-            PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS)
-        );
+        _deployOver(list, PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS));
+    }
+
+    /// @dev The venues and the parameters of a reference are its constructor's: another set is another reference.
+    function _deployOver(address[] memory list, PropAmmReference.Config memory cfg) internal {
+        ref = new PropAmmReference(address(base), address(quote), BASE_AMOUNT, list, cfg);
     }
 
     function _mids(uint256 a, uint256 b, uint256 c) internal pure returns (uint256[] memory m) {
@@ -260,7 +258,7 @@ contract PropAmmReferenceTest is Test {
         address[] memory list = ref.venues();
         address[] memory extended = new address[](4);
         (extended[0], extended[1], extended[2], extended[3]) = (list[0], list[1], list[2], makeAddr("no code"));
-        ref.setVenues(extended);
+        _deployOver(extended, PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS));
 
         assertEq(ref.read().venuesUsed, 3);
     }
@@ -471,52 +469,59 @@ contract PropAmmReferenceTest is Test {
     // Config  //
     //---------//
 
-    function test_config_onlyOwner() public {
-        _deploy(_mids(PX, PX, PX));
-        address stranger = makeAddr("stranger");
+    /// @dev Nothing outside the constructor writes the venues or the parameters: the contract has
+    /// no owner and no function that takes either.
+    function test_config_isFixedAtDeployment() public {
+        _deploy(_mids(PX, PX + 1e6, PX - 1e6));
+        address[] memory list = ref.venues();
+        (uint16 maxDeviationBps, uint8 minVenues, uint32 venueGasLimit) = ref.config();
+        assertEq(maxDeviationBps, MAX_DEVIATION_BPS);
+        assertEq(minVenues, MIN_VENUES);
+        assertEq(venueGasLimit, VENUE_GAS);
 
-        vm.startPrank(stranger);
-        vm.expectRevert(PropAmmReference.NotOwner.selector);
-        ref.setVenues(new address[](0));
-        vm.expectRevert(PropAmmReference.NotOwner.selector);
-        ref.setConfig(PropAmmReference.Config(10, 1, 100_000));
-        vm.expectRevert(PropAmmReference.NotOwner.selector);
-        ref.transferOwnership(stranger);
-        vm.stopPrank();
-
-        ref.transferOwnership(stranger);
-        assertEq(ref.owner(), stranger);
+        bytes[] memory calls = new bytes[](4);
+        calls[0] = abi.encodeWithSignature("setVenues(address[])", new address[](0));
+        calls[1] = abi.encodeWithSignature("setConfig((uint16,uint8,uint32))", PropAmmReference.Config(10_000, 1, 1));
+        calls[2] = abi.encodeWithSignature("transferOwnership(address)", address(this));
+        calls[3] = abi.encodeWithSignature("owner()");
+        for (uint256 i; i < calls.length; ++i) {
+            (bool ok,) = address(ref).call(calls[i]);
+            assertFalse(ok);
+        }
+        assertEq(ref.venues(), list);
     }
 
-    function test_config_setConfigChangesTheQuorum() public {
+    function test_config_quorumOfTwo() public {
         _deploy(_mids(PX, PX + 1e6, PX - 1e6));
+        _deployOver(ref.venues(), PropAmmReference.Config(MAX_DEVIATION_BPS, 2, VENUE_GAS));
         venues[0].setMode(MockVenue.Mode.Revert);
-        ref.setConfig(PropAmmReference.Config(MAX_DEVIATION_BPS, 2, VENUE_GAS));
 
         assertEq(ref.read().venuesUsed, 2);
     }
 
-    function test_config_rejectsInvalidValues() public {
+    function test_constructor_rejectsInvalidValues() public {
         _deploy(_mids(PX, PX, PX));
+        address[] memory list = ref.venues();
 
         vm.expectRevert(PropAmmReference.InvalidConfig.selector);
-        ref.setConfig(PropAmmReference.Config(MAX_DEVIATION_BPS, 0, VENUE_GAS));
+        _deployOver(list, PropAmmReference.Config(MAX_DEVIATION_BPS, 0, VENUE_GAS));
         vm.expectRevert(PropAmmReference.InvalidConfig.selector);
-        ref.setConfig(PropAmmReference.Config(10_001, MIN_VENUES, VENUE_GAS));
+        _deployOver(list, PropAmmReference.Config(10_001, MIN_VENUES, VENUE_GAS));
         vm.expectRevert(PropAmmReference.InvalidConfig.selector);
-        ref.setConfig(PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, 0));
+        _deployOver(list, PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, 0));
 
-        address[] memory list = new address[](2);
+        PropAmmReference.Config memory cfg = PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS);
+        list = new address[](2);
         (list[0], list[1]) = (address(venues[0]), address(venues[0]));
         vm.expectRevert(abi.encodeWithSelector(PropAmmReference.DuplicateVenue.selector, address(venues[0])));
-        ref.setVenues(list);
+        _deployOver(list, cfg);
 
         list[1] = address(0);
         vm.expectRevert(PropAmmReference.ZeroAddress.selector);
-        ref.setVenues(list);
+        _deployOver(list, cfg);
 
         vm.expectRevert(PropAmmReference.TooManyVenues.selector);
-        ref.setVenues(new address[](17));
+        _deployOver(new address[](17), cfg);
     }
 
     function test_constructor_rejectsInvalidPair() public {
@@ -524,10 +529,10 @@ contract PropAmmReferenceTest is Test {
         address[] memory none = new address[](0);
 
         vm.expectRevert(PropAmmReference.InvalidPair.selector);
-        new PropAmmReference(address(this), address(base), address(base), BASE_AMOUNT, none, cfg);
+        new PropAmmReference(address(base), address(base), BASE_AMOUNT, none, cfg);
         vm.expectRevert(PropAmmReference.InvalidBaseAmount.selector);
-        new PropAmmReference(address(this), address(base), address(quote), 0, none, cfg);
+        new PropAmmReference(address(base), address(quote), 0, none, cfg);
         vm.expectRevert(PropAmmReference.ZeroAddress.selector);
-        new PropAmmReference(address(0), address(base), address(quote), BASE_AMOUNT, none, cfg);
+        new PropAmmReference(address(0), address(quote), BASE_AMOUNT, none, cfg);
     }
 }

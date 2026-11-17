@@ -42,12 +42,13 @@ contract PropAmmReferenceForkTest is TitanFixture {
 
         (address[] memory list,) = _venues();
         ref = new PropAmmReference(
-            address(this),
-            WETH,
-            USDC,
-            BASE_AMOUNT,
-            list,
-            PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS)
+            WETH, USDC, BASE_AMOUNT, list, PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS)
+        );
+    }
+
+    function _referenceOver(address[] memory list) internal returns (PropAmmReference) {
+        return new PropAmmReference(
+            WETH, USDC, BASE_AMOUNT, list, PropAmmReference.Config(MAX_DEVIATION_BPS, MIN_VENUES, VENUE_GAS)
         );
     }
 
@@ -177,14 +178,12 @@ contract PropAmmReferenceForkTest is TitanFixture {
         subset[2] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
         subset[3] = 0x20861433D9119B866EEB398cb1ad46652A3cF953; // TaurusFi
         subset[4] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
-        (address[] memory all,) = _venues();
-        ref.setVenues(subset);
+        PropAmmReference five = _referenceOver(subset);
 
         uint256 gasBefore = gasleft();
-        PropAmmReference.Reading memory r = ref.read();
+        PropAmmReference.Reading memory r = five.read();
         uint256 used = gasBefore - gasleft();
 
-        ref.setVenues(all);
         uint256 fullMid = ref.read().mid;
 
         console2.log("read() over 5 venues: gas, venues used, gas per venue, mid");
@@ -236,10 +235,10 @@ contract PropAmmReferenceForkTest is TitanFixture {
         subset[2] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
         subset[3] = 0x20861433D9119B866EEB398cb1ad46652A3cF953; // TaurusFi
         subset[4] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
-        ref.setVenues(subset);
+        PropAmmReference five = _referenceOver(subset);
 
         uint256 gasBefore = gasleft();
-        (bool ok,, IPriceReference.Quote memory best) = ref.tryReadWithQuote(WETH, 5 ether);
+        (bool ok,, IPriceReference.Quote memory best) = five.tryReadWithQuote(WETH, 5 ether);
         uint256 used = gasBefore - gasleft();
         assertTrue(ok);
         console2.log("tryReadWithQuote(5 WETH) over 5 venues: gas, venues quoting the size", used, best.quotes);
