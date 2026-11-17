@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
@@ -89,6 +90,35 @@ contract CuratedVaultHookFuzzTest is VaultSetup {
         assertLe(out1, paid1, "currency1 profit");
         _assertNotDiluted(before, _backing());
         assertEq(hook.balanceOf(bob), 0);
+    }
+
+    /// @dev A deposit that asks for any liquidity a 256-bit number can name, from a vault whose
+    /// shares are each worth more than one unit of liquidity and that holds nothing idle. Either it
+    /// reverts, or the depositor paid for at least the pro rata liquidity and gets back no more.
+    function testFuzz_depositOfAnySizePaysForItsShares(uint256 liquidityAsked, bool nearTheTop) public {
+        _seedAndConcentrate();
+        Backing memory before = _backing();
+        // Half the runs sit within 2^128 of the top of the range, where a signed cast wraps.
+        if (nearTheTop) liquidityAsked = type(uint256).max - (liquidityAsked >> 128);
+        uint256 shares = FullMath.mulDiv(liquidityAsked, before.supply, before.liquidity);
+        if (shares == 0) shares = 1;
+
+        vm.startPrank(bob);
+        try hook.deposit(shares, type(uint256).max, type(uint256).max, bob) returns (uint256 paid0, uint256 paid1) {
+            assertGe(hook.positionLiquidity(), before.liquidity, "a deposit removed liquidity");
+            uint256 added = hook.positionLiquidity() - before.liquidity;
+            assertGe(added, FullMath.mulDiv(before.liquidity, shares, before.supply), "liquidity for the shares");
+            assertGt(paid0 + paid1, 0, "shares for nothing");
+
+            (uint256 out0, uint256 out1) = hook.withdraw(shares, 0, 0, bob);
+            assertLe(out0, paid0, "currency0 profit");
+            assertLe(out1, paid1, "currency1 profit");
+        } catch {
+            assertEq(hook.positionLiquidity(), before.liquidity);
+        }
+        vm.stopPrank();
+        assertEq(hook.totalSupply(), before.supply);
+        assertGe(hook.positionLiquidity(), before.liquidity);
     }
 
     function testFuzz_depositsAndWithdrawalsNeverDilute(

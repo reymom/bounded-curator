@@ -9,6 +9,8 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -159,6 +161,46 @@ abstract contract VaultSetup is Test, Deployers {
             amount0,
             amount1
         );
+    }
+
+    /// @dev Trades the pool's price to exactly `tick`, whatever it takes.
+    function _movePool(int24 tick) internal {
+        (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
+        uint160 target = TickMath.getSqrtPriceAtTick(tick);
+        if (target == sqrtPriceX96) return;
+        SwapParams memory params = SwapParams(target < sqrtPriceX96, -int256(1e30), target);
+        swapRouter.swap(poolKey, params, PoolSwapTest.TestSettings(false, false), "");
+    }
+
+    /// @dev The reference mid whose pool price is `tick`, when the base is currency1: the pool
+    /// price falls as the mid rises, so a binary search on the conversion.
+    function _midAtTick(int24 tick) internal view returns (uint256) {
+        uint160 target = TickMath.getSqrtPriceAtTick(tick);
+        (uint256 lo, uint256 hi) = (1e6, 1e13);
+        while (hi - lo > 1) {
+            uint256 midpoint = (lo + hi) / 2;
+            if (hook.referenceSqrtPriceX96(midpoint) > target) lo = midpoint;
+            else hi = midpoint;
+        }
+        return hi;
+    }
+
+    /// @dev A seeded vault after the market fell through its whole range and the curator followed:
+    /// the pool and the reference are 10% lower, the vault held only currency0 and all of it went
+    /// into a range a twelfth as wide, just above the pool's price. More liquidity than shares,
+    /// and nothing idle.
+    function _seedAndConcentrate() internal {
+        _seed(alice);
+        int24 lower = _refTick(MID) - 1000;
+        _movePool(lower);
+        ref.setMid(_midAtTick(lower + 25));
+        ICuratedVault.RebalanceIntent memory intent = _intent(lower + 50, 50);
+        hook.rebalance(intent, _sign(intent));
+        vm.roll(block.number + 1);
+
+        (uint256 idle0, uint256 idle1) = hook.idleBalances();
+        assertEq(idle0 + idle1, 0, "idle balances");
+        assertGt(hook.positionLiquidity(), hook.totalSupply(), "liquidity per share");
     }
 
     /// @dev First deposit: about 18,000 "USDC" and 10 "WETH".

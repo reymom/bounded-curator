@@ -5,6 +5,8 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -163,6 +165,34 @@ contract CuratedVaultHookTest is VaultSetup {
         vm.prank(bob);
         vm.expectRevert();
         hook.deposit(seeded, 1, type(uint256).max, bob);
+    }
+
+    function test_deposit_liquidityBeyondInt128Reverts() public {
+        _seedAndConcentrate();
+        uint256 supply = hook.totalSupply();
+        uint256 liquidity = hook.positionLiquidity();
+        (uint256 total0, uint256 total1) = hook.totalAssets();
+
+        // Shares whose pro rata liquidity is within 2^127 of 2^256: read as a signed number it is
+        // a small negative one, a removal of liquidity. The supply has room for them.
+        uint256 shares = FullMath.mulDiv(type(uint256).max, supply, liquidity);
+        assertLt(int256(FullMath.mulDivRoundingUp(liquidity, shares, supply)), 0);
+
+        vm.prank(bob);
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        hook.deposit(shares, 0, 0, bob);
+
+        // The largest liquidity the pool takes in one call is refused the same way one unit above.
+        shares = FullMath.mulDiv(uint256(uint128(type(int128).max)) + 1, supply, liquidity) + 1;
+        vm.prank(bob);
+        vm.expectRevert(SafeCast.SafeCastOverflow.selector);
+        hook.deposit(shares, type(uint256).max, type(uint256).max, bob);
+
+        assertEq(hook.totalSupply(), supply);
+        assertEq(hook.positionLiquidity(), liquidity);
+        (uint256 after0, uint256 after1) = hook.totalAssets();
+        assertEq(after0, total0);
+        assertEq(after1, total1);
     }
 
     function test_withdraw_returnsWhatWasDeposited() public {
