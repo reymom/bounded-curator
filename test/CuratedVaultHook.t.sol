@@ -1,0 +1,689 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
+import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
+import {VaultSetup} from "./utils/VaultSetup.sol";
+import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
+
+contract CuratedVaultHookTest is VaultSetup {
+    using StateLibrary for IPoolManager;
+
+    event Rebalanced(bytes32 indexed intentHash, uint256 refMid, int24 rangeCentre, uint256 venuesUsed);
+    event Refused(bytes32 indexed intentHash, CuratedVaultHook.Refusal reason, uint256 refMid);
+
+    function setUp() public {
+        _deployVault(false);
+    }
+
+    function _poolDeviationBps() internal view returns (uint256) {
+        (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
+        return ReferencePrice.deviationBps(sqrtPriceX96, hook.referenceSqrtPriceX96(ref.mid()));
+    }
+
+    function _balances(address account) internal view returns (uint256 balance0, uint256 balance1) {
+        balance0 = currency0.balanceOf(account);
+        balance1 = currency1.balanceOf(account);
+    }
+
+    function _expectRefusal(CuratedVaultHook.Refusal reason) internal {
+        vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.RebalanceRefused.selector, reason));
+    }
+
+    /// @dev Signs first: the signing helper calls the hook, and `expectRevert` applies to the next call.
+    function _rebalanceExpecting(CuratedVaultHook.RebalanceIntent memory intent, CuratedVaultHook.Refusal reason)
+        internal
+    {
+        bytes memory signature = _sign(intent);
+        _expectRefusal(reason);
+        hook.rebalance(intent, signature);
+    }
+
+    /// @dev A tick about `bps` basis points away from the reference tick, on the spacing grid.
+    function _offReference(int256 bps) internal view returns (int24) {
+        return _refTick(MID) + int24(bps / SPACING * SPACING);
+    }
+
+    //----------------------//
+    // Permissions and pool //
+    //----------------------//
+
+    function test_permissions_onlyInitializeAndAddLiquidity() public view {
+        Hooks.Permissions memory p = hook.getHookPermissions();
+        assertTrue(p.beforeInitialize);
+        assertTrue(p.beforeAddLiquidity);
+        assertFalse(p.afterInitialize);
+        assertFalse(p.afterAddLiquidity);
+        assertFalse(p.beforeRemoveLiquidity);
+        assertFalse(p.afterRemoveLiquidity);
+        assertFalse(p.beforeSwap);
+        assertFalse(p.afterSwap);
+        assertFalse(p.beforeDonate);
+        assertFalse(p.afterDonate);
+        assertFalse(p.beforeSwapReturnDelta);
+        assertFalse(p.afterSwapReturnDelta);
+        assertFalse(p.afterAddLiquidityReturnDelta);
+        assertFalse(p.afterRemoveLiquidityReturnDelta);
+
+        // The same, read from the address the PoolManager looks at.
+        uint160 flags = uint160(address(hook)) & Hooks.ALL_HOOK_MASK;
+        assertEq(flags, uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG));
+    }
+
+    function test_pool_onlyTheVaultInitializes() public {
+        // Any other pool that names this hook: another fee tier.
+        PoolKey memory other = PoolKey(currency0, currency1, 3000, 60, IHooks(address(hook)));
+        uint160 sqrtPriceX96 = hook.referenceSqrtPriceX96(MID);
+        vm.expectRevert();
+        manager.initialize(other, sqrtPriceX96);
+
+        vm.expectRevert(CuratedVaultHook.AlreadyInitialized.selector);
+        hook.initializePool(sqrtPriceX96, -600, 600);
+    }
+
+    function test_pool_onlyTheVaultAddsLiquidity() public {
+        _seed(alice);
+        ModifyLiquidityParams memory params =
+            ModifyLiquidityParams(hook.tickLower(), hook.tickUpper(), 1e12, bytes32(0));
+        vm.expectRevert();
+        modifyLiquidityRouter.modifyLiquidity(poolKey, params, "");
+    }
+
+    function test_initializePool_onlyOwnerAndValidRange() public {
+        CuratedVaultHook fresh = _deployHook(manager, ref, address(this), bob, currency0, currency1);
+
+        uint160 sqrtPriceX96 = hook.referenceSqrtPriceX96(MID);
+
+        vm.prank(alice);
+        vm.expectRevert(CuratedVaultHook.NotOwner.selector);
+        fresh.initializePool(sqrtPriceX96, -600, 600);
+
+        // Narrower than the minimum width.
+        vm.expectRevert(CuratedVaultHook.InvalidRange.selector);
+        fresh.initializePool(sqrtPriceX96, 0, 50);
+
+        vm.prank(alice);
+        vm.expectRevert(CuratedVaultHook.NotInitialized.selector);
+        fresh.deposit(1e12, 1, 1, alice);
+    }
+
+    //----------------------//
+    // Deposit and withdraw //
+    //----------------------//
+
+    function test_deposit_firstMintsLiquidityAsShares() public {
+        (uint256 before0, uint256 before1) = _balances(alice);
+        uint256 shares = _seed(alice);
+        (uint256 after0, uint256 after1) = _balances(alice);
+
+        assertEq(hook.totalSupply(), shares);
+        assertEq(hook.balanceOf(alice), shares - hook.MINIMUM_SHARES());
+        assertEq(hook.positionLiquidity(), shares);
+        assertApproxEqRel(before0 - after0, 18_000e6, 3e16);
+        assertApproxEqRel(before1 - after1, 10 ether, 1e15);
+
+        (uint256 idle0, uint256 idle1) = hook.idleBalances();
+        assertEq(idle0 + idle1, 0);
+    }
+
+    function test_deposit_firstTooSmallReverts() public {
+        vm.prank(alice);
+        vm.expectRevert();
+        hook.deposit(1e5, type(uint256).max, type(uint256).max, alice);
+    }
+
+    function test_deposit_secondIsProRata() public {
+        uint256 seeded = _seed(alice);
+        (uint256 total0, uint256 total1) = hook.totalAssets();
+
+        (uint256 before0, uint256 before1) = _balances(bob);
+        vm.prank(bob);
+        (uint256 paid0, uint256 paid1) = hook.deposit(seeded / 2, type(uint256).max, type(uint256).max, bob);
+        (uint256 after0, uint256 after1) = _balances(bob);
+
+        assertEq(before0 - after0, paid0);
+        assertEq(before1 - after1, paid1);
+        assertApproxEqRel(paid0, total0 / 2, 1e9);
+        assertApproxEqRel(paid1, total1 / 2, 1e9);
+        assertEq(hook.balanceOf(bob), seeded / 2);
+        assertEq(hook.positionLiquidity(), seeded + seeded / 2);
+    }
+
+    function test_deposit_respectsMaxAmounts() public {
+        uint256 seeded = _seed(alice);
+        vm.prank(bob);
+        vm.expectRevert();
+        hook.deposit(seeded, 1, type(uint256).max, bob);
+    }
+
+    function test_withdraw_returnsWhatWasDeposited() public {
+        _seed(alice);
+        uint256 shares = hook.totalSupply() / 3;
+        vm.startPrank(bob);
+        (uint256 paid0, uint256 paid1) = hook.deposit(shares, type(uint256).max, type(uint256).max, bob);
+        (uint256 out0, uint256 out1) = hook.withdraw(shares, 0, 0, bob);
+        vm.stopPrank();
+
+        // Rounded against the depositor on the way in and on the way out: never a profit.
+        assertLe(out0, paid0);
+        assertLe(out1, paid1);
+        assertApproxEqAbs(out0, paid0, 3);
+        assertApproxEqAbs(out1, paid1, 3);
+        assertEq(hook.balanceOf(bob), 0);
+    }
+
+    function test_withdraw_respectsMinAmounts() public {
+        _seed(alice);
+        uint256 shares = hook.balanceOf(alice);
+        vm.prank(alice);
+        vm.expectRevert();
+        hook.withdraw(shares, type(uint256).max, 0, alice);
+    }
+
+    function test_withdraw_paysFeesProRata() public {
+        _seed(alice);
+        uint256 half = hook.totalSupply();
+        vm.prank(bob);
+        hook.deposit(half, type(uint256).max, type(uint256).max, bob);
+
+        // Trade back and forth: the position earns fees in both currencies.
+        swap(poolKey, true, -1_000e6, "");
+        swap(poolKey, false, -0.5 ether, "");
+
+        (uint256 total0, uint256 total1) = hook.totalAssets();
+        vm.prank(bob);
+        (uint256 out0, uint256 out1) = hook.withdraw(half, 0, 0, bob);
+
+        // Bob holds half the supply and gets half of principal plus fees, so more than half of the
+        // principal alone.
+        assertGt(out0, total0 / 2);
+        assertGt(out1, total1 / 2);
+        assertApproxEqRel(out0, total0 / 2, 1e15);
+        assertApproxEqRel(out1, total1 / 2, 1e15);
+    }
+
+    function test_withdraw_worksWithoutReferenceOrCurator() public {
+        _seed(alice);
+        ref.setReverting(true);
+        hook.setCurator(makeAddr("nobody"));
+        uint256 reads = ref.reads();
+
+        uint256 shares = hook.balanceOf(alice);
+        vm.prank(alice);
+        (uint256 out0, uint256 out1) = hook.withdraw(shares, 0, 0, alice);
+
+        assertApproxEqRel(out0, 18_000e6, 3e16);
+        assertApproxEqRel(out1, 10 ether, 1e15);
+        assertEq(ref.reads(), reads, "withdraw read the reference");
+    }
+
+    function test_withdraw_allSharesAfterRebalanceLeavesDust() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        hook.rebalance(intent, _sign(intent));
+
+        uint256 shares = hook.balanceOf(alice);
+        vm.prank(alice);
+        (uint256 out0, uint256 out1) = hook.withdraw(shares, 0, 0, alice);
+        assertApproxEqRel(out0, 18_000e6, 3e16);
+        assertApproxEqRel(out1, 10 ether, 1e15);
+    }
+
+    function test_swaps_neverReadTheReference() public {
+        _seed(alice);
+        ref.setReverting(true);
+        swap(poolKey, true, -1_000e6, "");
+        swap(poolKey, false, -0.5 ether, "");
+        assertEq(ref.reads(), 0);
+    }
+
+    //------------//
+    // Rebalance  //
+    //------------//
+
+    function test_rebalance_honestIntentExecutes() public {
+        _seed(alice);
+        int24 centre = _refTick(MID);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(centre, 300);
+        (uint256 total0Before, uint256 total1Before) = hook.totalAssets();
+
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit Rebalanced(hook.hashIntent(intent), MID, centre, 5);
+        vm.prank(bob); // anyone submits
+        hook.rebalance(intent, _sign(intent));
+
+        assertEq(hook.tickLower(), centre - 300);
+        assertEq(hook.tickUpper(), centre + 300);
+        assertEq(hook.nonce(), 1);
+        assertGt(hook.positionLiquidity(), 0);
+
+        // Nothing left the vault: the same tokens, now split between the new range and idle.
+        (uint256 total0After, uint256 total1After) = hook.totalAssets();
+        assertApproxEqAbs(total0After, total0Before, 2);
+        assertApproxEqAbs(total1After, total1Before, 2);
+    }
+
+    function test_rebalance_refusesRangeOffReference() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(40), 300);
+        bytes memory signature = _sign(intent);
+
+        _expectRefusal(CuratedVaultHook.Refusal.RangeOffReference);
+        hook.rebalance(intent, signature);
+    }
+
+    function test_tryRebalance_recordsRefusalWithoutReverting() public {
+        _seed(alice);
+        int24 lowerBefore = hook.tickLower();
+        uint128 liquidityBefore = hook.positionLiquidity();
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(-40), 300);
+
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit Refused(hook.hashIntent(intent), CuratedVaultHook.Refusal.RangeOffReference, MID);
+        (bool executed, CuratedVaultHook.Refusal reason) = hook.tryRebalance(intent, _sign(intent));
+
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(CuratedVaultHook.Refusal.RangeOffReference));
+        assertEq(hook.nonce(), 0, "a refusal consumed the nonce");
+        assertEq(hook.tickLower(), lowerBefore);
+        assertEq(hook.positionLiquidity(), liquidityBefore);
+    }
+
+    function test_tryRebalance_executesAnHonestIntent() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        (bool executed,) = hook.tryRebalance(intent, _sign(intent));
+        assertTrue(executed);
+        assertEq(hook.nonce(), 1);
+    }
+
+    function test_rebalance_intentCanBeStricterThanTheCeiling() public {
+        _seed(alice);
+        // About 20 bps off: inside the 30 bps ceiling, outside a 10 bps intent.
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(20), 300);
+        intent.maxDeviationBps = 10;
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeOffReference);
+
+        intent.maxDeviationBps = 25;
+        hook.rebalance(intent, _sign(intent));
+    }
+
+    function test_rebalance_intentCannotRaiseTheCeiling() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_offReference(40), 300);
+        intent.maxDeviationBps = 5_000;
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeOffReference);
+    }
+
+    function test_rebalance_followsTheReferenceWhenItMoves() public {
+        _seed(alice);
+        // The reference moves 1% and the old centre is now off it.
+        uint256 newMid = MID * 101 / 100;
+        ref.setMid(newMid);
+
+        CuratedVaultHook.RebalanceIntent memory stale = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(stale, CuratedVaultHook.Refusal.RangeOffReference);
+
+        // The pool's price is still at the old reference, 1% off the new one, and outside this range.
+        CuratedVaultHook.RebalanceIntent memory fresh = _intent(_refTick(newMid), 50);
+        hook.rebalance(fresh, _sign(fresh));
+        assertEq(hook.tickLower(), _refTick(newMid) - 50);
+    }
+
+    function test_rebalance_replayIsRejected() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+        hook.rebalance(intent, signature);
+
+        vm.roll(block.number + 1);
+        vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.InvalidNonce.selector, 1));
+        hook.rebalance(intent, signature);
+        vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.InvalidNonce.selector, 1));
+        hook.tryRebalance(intent, signature);
+    }
+
+    function test_rebalance_executingOneIntentVoidsItsAlternatives() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory narrow = _intent(_refTick(MID), 100);
+        CuratedVaultHook.RebalanceIntent memory wide = _intent(_refTick(MID), 500);
+        bytes memory wideSignature = _sign(wide);
+        hook.rebalance(narrow, _sign(narrow));
+
+        vm.roll(block.number + 1);
+        vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.InvalidNonce.selector, 1));
+        hook.rebalance(wide, wideSignature);
+    }
+
+    function test_rebalance_expiredIntentIsRefused() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        vm.warp(intent.deadline);
+        uint256 snapshot = vm.snapshotState();
+        hook.rebalance(intent, signature); // the deadline itself is still valid
+        vm.revertToState(snapshot);
+
+        vm.warp(uint256(intent.deadline) + 1);
+        _expectRefusal(CuratedVaultHook.Refusal.Expired);
+        hook.rebalance(intent, signature);
+
+        (bool executed, CuratedVaultHook.Refusal reason) = hook.tryRebalance(intent, signature);
+        assertFalse(executed);
+        assertEq(uint8(reason), uint8(CuratedVaultHook.Refusal.Expired));
+        assertEq(ref.reads(), 0, "an expired intent paid for a reference read");
+    }
+
+    function test_rebalance_wrongSignerReverts() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent, 0xBAD);
+
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        hook.rebalance(intent, signature);
+        // Not the curator's intent: nothing to record, so the non-reverting path reverts as well.
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        hook.tryRebalance(intent, signature);
+    }
+
+    function test_rebalance_tamperedIntentReverts() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        intent.tickUpper += SPACING;
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        hook.rebalance(intent, signature);
+    }
+
+    function test_rebalance_signatureIsBoundToChainAndContract() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        // Another vault with the same curator does not accept it.
+        CuratedVaultHook other = _deployHook(manager, ref, address(this), bob, currency0, currency1);
+        other.setCurator(curator);
+        other.initializePool(hook.referenceSqrtPriceX96(MID), hook.tickLower(), hook.tickUpper());
+        intent.nonce = other.nonce();
+        bytes memory resigned = _sign(intent);
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        other.rebalance(intent, resigned);
+
+        // Nor does this vault on another chain.
+        intent.nonce = hook.nonce();
+        vm.chainId(10);
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        hook.rebalance(intent, signature);
+    }
+
+    function test_rebalance_contractCuratorSignsThroughERC1271() public {
+        _seed(alice);
+        MockERC1271Wallet wallet = new MockERC1271Wallet(curator);
+        hook.setCurator(address(wallet));
+
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        hook.rebalance(intent, _sign(intent));
+        assertEq(hook.tickLower(), _refTick(MID) - 300);
+    }
+
+    function test_rebalance_curatorInvalidatesOutstandingIntents() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        vm.prank(alice);
+        vm.expectRevert(CuratedVaultHook.NotCurator.selector);
+        hook.invalidateNonce();
+
+        vm.prank(curator);
+        hook.invalidateNonce();
+        vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.InvalidNonce.selector, 1));
+        hook.rebalance(intent, signature);
+    }
+
+    function test_rebalance_newCuratorVoidsTheOldOnesIntents() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        vm.prank(alice);
+        vm.expectRevert(CuratedVaultHook.NotOwner.selector);
+        hook.setCurator(alice);
+
+        hook.setCurator(vm.addr(0xBAD));
+        intent.nonce = hook.nonce();
+        vm.expectRevert(CuratedVaultHook.InvalidSignature.selector);
+        hook.rebalance(intent, signature);
+    }
+
+    //-------//
+    // Caps  //
+    //-------//
+
+    function test_caps_rangeNarrowerThanMinimumIsRefused() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), MIN_RANGE_WIDTH / 2 - SPACING);
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeTooNarrow);
+
+        intent = _intent(_refTick(MID), MIN_RANGE_WIDTH / 2);
+        hook.rebalance(intent, _sign(intent));
+    }
+
+    function test_caps_invalidRangesAreRefused() public {
+        _seed(alice);
+        int24 centre = _refTick(MID);
+
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(centre, 300);
+        intent.tickLower += 1; // off the tick spacing
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.InvalidRange);
+
+        intent = _intent(centre, 300);
+        (intent.tickLower, intent.tickUpper) = (intent.tickUpper, intent.tickLower);
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.InvalidRange);
+
+        intent = _intent(centre, 300);
+        intent.tickUpper = TickMath.MAX_TICK;
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.InvalidRange);
+    }
+
+    function test_caps_rebalancesPerBlock() public {
+        _seed(alice);
+        CuratedVaultHook.RebalanceIntent memory first = _intent(_refTick(MID), 300);
+        hook.rebalance(first, _sign(first));
+
+        CuratedVaultHook.RebalanceIntent memory second = _intent(_refTick(MID), 200);
+        bytes memory signature = _sign(second);
+        _expectRefusal(CuratedVaultHook.Refusal.RateLimited);
+        hook.rebalance(second, signature);
+
+        vm.roll(block.number + 1);
+        hook.rebalance(second, signature);
+        assertEq(hook.nonce(), 2);
+    }
+
+    function test_constructor_rejectsInvalidDeployments() public {
+        CuratedVaultHook.Params memory params = CuratedVaultHook.Params({
+            poolManager: manager,
+            priceReference: ref,
+            owner: address(this),
+            curator: curator,
+            currency0: currency0,
+            currency1: currency1,
+            fee: FEE,
+            tickSpacing: SPACING,
+            minRangeWidth: MIN_RANGE_WIDTH,
+            maxRebalancesPerBlock: 1,
+            deviationCeilingBps: 0,
+            poolDeviationCeilingBps: 30
+        });
+        bytes32 salt = _mineSalt(params);
+        vm.expectRevert(CuratedVaultHook.InvalidCaps.selector);
+        new CuratedVaultHook{salt: salt}(params);
+
+        params.deviationCeilingBps = 30;
+        params.currency1 = Currency.wrap(makeAddr("another token"));
+        salt = _mineSalt(params);
+        vm.expectRevert(CuratedVaultHook.ReferencePairMismatch.selector);
+        new CuratedVaultHook{salt: salt}(params);
+    }
+
+    //----------------//
+    // No reference   //
+    //----------------//
+
+    function test_noReference_rebalanceIsRefusedAndRecorded() public {
+        _seed(alice);
+        ref.setAvailable(false);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+
+        _expectRefusal(CuratedVaultHook.Refusal.NoReference);
+        hook.rebalance(intent, signature);
+
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit Refused(hook.hashIntent(intent), CuratedVaultHook.Refusal.NoReference, 0);
+        (bool executed,) = hook.tryRebalance(intent, signature);
+        assertFalse(executed);
+
+        // The same intent executes once the reference is back.
+        ref.setAvailable(true);
+        hook.rebalance(intent, signature);
+    }
+
+    function test_noReference_revertingReferenceIsARefusal() public {
+        _seed(alice);
+        ref.setReverting(true);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.NoReference);
+    }
+
+    function test_noReference_zeroMidIsARefusal() public {
+        _seed(alice);
+        ref.setMid(0);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.NoReference);
+    }
+
+    function test_noReference_poolKeepsTradingAndDepositorsExit() public {
+        _seed(alice);
+        ref.setReverting(true);
+
+        swap(poolKey, true, -1_000e6, "");
+        uint256 tenth = hook.totalSupply() / 10;
+        vm.prank(bob);
+        hook.deposit(tenth, type(uint256).max, type(uint256).max, bob);
+
+        uint256 shares = hook.balanceOf(alice);
+        vm.prank(alice);
+        (uint256 out0, uint256 out1) = hook.withdraw(shares, 0, 0, alice);
+        assertGt(out0, 0);
+        assertGt(out1, 0);
+    }
+
+    //---------------------//
+    // A pushed pool price //
+    //---------------------//
+
+    /// @dev Buys "WETH" with "USDC" until the pool's price is about 1% above the reference.
+    function _pushPool() internal {
+        swap(poolKey, true, -3_000e6, "");
+        assertGt(_poolDeviationBps(), 60);
+    }
+
+    function test_pushedPool_intentThatFollowsThePoolIsRefused() public {
+        _seed(alice);
+        _pushPool();
+        (, int24 poolTick,,) = manager.getSlot0(poolKey.toId());
+
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_floor(poolTick), 300);
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.RangeOffReference);
+    }
+
+    function test_pushedPool_rangeAroundThePushedPriceIsRefused() public {
+        _seed(alice);
+        _pushPool();
+
+        // Centred on the reference, but wide enough to hold the pushed price: the liquidity would
+        // be placed at the pushed price.
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        _rebalanceExpecting(intent, CuratedVaultHook.Refusal.PoolOffReference);
+    }
+
+    function test_pushedPool_rangeAroundTheReferenceExecutes() public {
+        _seed(alice);
+        _pushPool();
+        (, int24 poolTick,,) = manager.getSlot0(poolKey.toId());
+
+        // Centred on the reference and clear of the pushed price.
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 50);
+        assertTrue(poolTick < intent.tickLower || poolTick >= intent.tickUpper);
+        hook.rebalance(intent, _sign(intent));
+
+        assertEq(hook.tickLower(), _refTick(MID) - 50);
+        assertGt(hook.positionLiquidity(), 0);
+    }
+
+    //-------------//
+    // Reentrancy  //
+    //-------------//
+
+    function test_reentrancy_referenceCannotReenterTheVault() public {
+        _seed(alice);
+        vm.prank(alice);
+        hook.transfer(address(ref), 1e9);
+        CuratedVaultHook.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+        bytes memory signature = _sign(intent);
+        bytes memory expected = abi.encodeWithSelector(CuratedVaultHook.Reentrancy.selector);
+
+        ref.setReentry(address(hook), abi.encodeCall(hook.withdraw, (1e9, 0, 0, address(ref))));
+        hook.tryRebalance(intent, signature);
+        assertEq(ref.reenterResult(), expected);
+
+        vm.roll(block.number + 1);
+        intent = _intent(_refTick(MID), 200);
+        signature = _sign(intent);
+        ref.setReentry(address(hook), abi.encodeCall(hook.rebalance, (intent, signature)));
+        hook.tryRebalance(intent, signature);
+        assertEq(ref.reenterResult(), expected);
+
+        vm.roll(block.number + 1);
+        intent = _intent(_refTick(MID), 300);
+        ref.setReentry(address(hook), abi.encodeCall(hook.deposit, (1e9, 1e30, 1e30, address(ref))));
+        hook.tryRebalance(intent, _sign(intent));
+        assertEq(ref.reenterResult(), expected);
+    }
+
+    function test_unlockCallback_onlyThePoolManager() public {
+        vm.expectRevert();
+        hook.unlockCallback("");
+    }
+
+    //--------------------//
+    // The other ordering //
+    //--------------------//
+
+    function test_baseAsCurrency0_boundUsesTheInvertedPrice() public {
+        _deployVault(true);
+        assertTrue(hook.baseIsCurrency0());
+        // The pool price is now quote per base: a negative tick for 1.8e-9.
+        assertLt(_refTick(MID), 0);
+        _seed(alice);
+
+        CuratedVaultHook.RebalanceIntent memory honest = _intent(_refTick(MID), 300);
+        CuratedVaultHook.RebalanceIntent memory off = _intent(_offReference(40), 300);
+        _rebalanceExpecting(off, CuratedVaultHook.Refusal.RangeOffReference);
+        hook.rebalance(honest, _sign(honest));
+    }
+}
