@@ -40,6 +40,8 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
   venues used. `bestQuote` and `tryReadWithQuote` add the best quote for an exact size among the
   surviving venues. Venue calls are gas-capped and a venue that reverts or answers nonsense is dropped.
 - `script/Deploy.s.sol`: deploys reference, hook and pool on a local fork (see `script/README.md`).
+- `script/scan_mined_state.py`: which venues quote on mined blocks and whether the reference forms,
+  by plain `eth_call`; results of two scans in `script/scans/`.
 - `script/fetch_fixture.py`: captures the state the venues quote on. Their prices only exist in the
   block being built; Titan's builder serves them as state overrides (`titan_getPammVenues`). The script
   merges them and writes a fixture for the fork tests.
@@ -64,11 +66,44 @@ Tests:
   venue at the quote, the curator's tolerance is clamped by the ceiling, and a venue that
   under-delivers makes the rebalance refuse.
 - `test/Deploy.fork.t.sol`: the deployment script on the fork.
+- `test/MinedState.fork.t.sol`: the reference and the hook on mined mainnet state, nothing
+  overridden (see "Mined state" below): two blocks where the reference forms and a swapping
+  rebalance executes against a real venue, one where it does not, the place of two router swaps
+  inside their blocks, and two blocks either side of 29 October 2026, 20:24 UTC.
 - `test/ReferencePrice.t.sol`: the price conversion, known values and fuzz.
 - `test/PropAmmReference.t.sol`: the reference with mock venues (outliers, quorum, reverting and
   misbehaving venues).
 - `test/PropAmmReference.fork.t.sol`: the reference against the nine router venues on a mainnet fork,
   with the fixture's overrides applied and without them.
+
+## Mined state
+
+The Titan fixture is the state a builder was preparing for the next block. `test/MinedState.fork.t.sol`
+and `script/scan_mined_state.py` use mined blocks instead: a fork (or an `eth_call`) at block N reads
+the state after all of N's transactions with N's own number and timestamp, which is what a
+transaction at the bottom of block N would have read. One test replays a block up to the
+transaction of LambdaClass's router instead, and reads at that position.
+
+What was measured (`script/scans/`, nine venues, tolerance 50 bps, quorum 3):
+
+| Sample | Blocks | Some venue quotes | Two or more | Reference forms |
+|---|---|---|---|---|
+| 4-5 Nov 2026, 60 blocks sampled uniformly | 60 | 30 | 15 | 5 |
+| 29 Oct 2026 19:00-20:24 UTC, every 8th block | 53 | 25 | 10 | 2 |
+| 29 Oct 2026 20:24-22:00 UTC, every 8th block | 60 | 2 | 2 | 0 |
+
+- At the bottom of a mined block the reference forms rarely: in 5 of 60 ordinary blocks. Most
+  venues' updates are not in a given block, or no longer stand at its end.
+- At the place of a router swap inside a block (three replayed, all with three venues updated
+  above the swap): three venues quote in block 26,345,301, two in 26,345,457, one in 26,348,672.
+- Where it forms, everything works on real state: the venues quote to a contract they have never
+  seen, and the hook rebalances and swaps against them (at the end of blocks 26,348,262 and
+  26,300,679, and at the router's place in 26,345,301).
+- After 20:24 UTC on 29 October no venue quotes in any sampled block from 20:34 on. The venues fail
+  with the same stale-update errors as in an ordinary block without updates, so one block alone does
+  not show makers leaving; the count over the hour does.
+- Not measured: which updates a builder would land ahead of the hook's own transaction. Mined
+  history holds the updates that landed for the transactions that were there.
 
 ## Run
 
@@ -80,9 +115,11 @@ forge test --match-contract Fork -vv        # fork tests, with the quotes and ga
 forge build --sizes                         # the hook is 22.2 kB of the 24.6 kB limit, the library 8.8 kB
 ```
 
-The fork tests pin block 26,431,092 and need an archive RPC until Foundry has cached that block.
+The fixture's fork tests pin block 26,431,092 and need an archive RPC until Foundry has cached that block.
 The default is a public endpoint that rate-limits: a first run can fail with HTTP 429, and running it
 again completes, because every run adds to the cache. `MAINNET_RPC_URL` sets another endpoint.
+`test/MinedState.fork.t.sol` pins six more blocks and replays two of them transaction by transaction,
+which took four or five runs to cache from the public endpoint.
 
 To capture a new fixture (Python 3 with `requests`):
 
