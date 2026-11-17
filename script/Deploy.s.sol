@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Script, console2} from "forge-std/Script.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
+
+import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
+import {PropAmmReference} from "../src/PropAmmReference.sol";
+
+interface IUniswapV3Slot0 {
+    function slot0() external view returns (uint160 sqrtPriceX96, int24, uint16, uint16, uint16, uint8, bool);
+}
+
+/// @notice Deploys the price reference, the vault hook at a mined address, and its USDC/WETH pool,
+/// on a local fork of mainnet. See script/README.md.
+/// @dev `run` refuses any chain but 31337. Every parameter has a default and an environment override.
+contract Deploy is Script {
+    /// @dev The deterministic deployment proxy `forge script` and anvil both use for CREATE2.
+    address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    address public constant POOL_MANAGER = 0x000000000004444c5dc75cB358380D2e3dE08A90;
+    address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+    address constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
+    /// @dev Uniswap v3 USDC/WETH 0.05%: the same token order as the new pool, so its sqrt price
+    /// is a starting price for it.
+    address public constant UNISWAP_V3_USDC_WETH_005 = 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640;
+
+    error LocalChainOnly(uint256 chainId);
+    error Create2Failed();
+
+    function run() external returns (PropAmmReference priceReference, CuratedVaultHook hook) {
+        if (block.chainid != 31337) revert LocalChainOnly(block.chainid);
+        address deployer = msg.sender;
+        vm.startBroadcast(deployer);
+        (priceReference, hook) = deploy(deployer);
+        vm.stopBroadcast();
+    }
+
+    /// @notice The deployment itself, with `deployer` as owner of the reference and of the hook.
+    /// @dev The caller of the contracts must be `deployer`: the broadcaster in `run`, this contract in a test.
+    function deploy(address deployer) public returns (PropAmmReference priceReference, CuratedVaultHook hook) {
+        priceReference = new PropAmmReference(
+            deployer,
+            WETH,
+            USDC,
+            vm.envOr("REFERENCE_BASE_AMOUNT", uint256(1 ether)),
+            _venues(),
+            PropAmmReference.Config({
+                maxDeviationBps: uint16(vm.envOr("REFERENCE_MAX_DEVIATION_BPS", uint256(50))),
+                minVenues: uint8(vm.envOr("REFERENCE_MIN_VENUES", uint256(3))),
+                venueGasLimit: uint32(vm.envOr("REFERENCE_VENUE_GAS", uint256(350_000)))
+            })
+        );
+
+        CuratedVaultHook.Params memory params = CuratedVaultHook.Params({
+            poolManager: IPoolManager(POOL_MANAGER),
+            priceReference: priceReference,
+            owner: deployer,
+            curator: vm.envOr("CURATOR", deployer),
+            currency0: Currency.wrap(USDC),
+            currency1: Currency.wrap(WETH),
+            fee: uint24(vm.envOr("POOL_FEE", uint256(500))),
+            tickSpacing: int24(int256(vm.envOr("POOL_TICK_SPACING", uint256(10)))),
+            minRangeWidth: int24(int256(vm.envOr("MIN_RANGE_WIDTH", uint256(100)))),
+            maxRebalancesPerBlock: uint32(vm.envOr("MAX_REBALANCES_PER_BLOCK", uint256(1))),
+            deviationCeilingBps: uint16(vm.envOr("DEVIATION_CEILING_BPS", uint256(30))),
+            poolDeviationCeilingBps: uint16(vm.envOr("POOL_DEVIATION_CEILING_BPS", uint256(30))),
+            insideMarginBps: uint16(vm.envOr("INSIDE_MARGIN_BPS", uint256(20))),
+            shortfallCeilingBps: uint16(vm.envOr("SHORTFALL_CEILING_BPS", uint256(10))),
+            swapLossCeilingBps: uint16(vm.envOr("SWAP_LOSS_CEILING_BPS", uint256(30))),
+            minSwapQuotes: uint8(vm.envOr("MIN_SWAP_QUOTES", uint256(2)))
+        });
+        hook = _deployHook(params);
+
+        // The pool starts at Uniswap v3's price unless one is given, with the range centred on it.
+        uint160 sqrtPriceX96 = uint160(vm.envOr("INIT_SQRT_PRICE_X96", uint256(0)));
+        if (sqrtPriceX96 == 0) (sqrtPriceX96,,,,,,) = IUniswapV3Slot0(UNISWAP_V3_USDC_WETH_005).slot0();
+        int24 centre = TickMath.getTickAtSqrtPrice(sqrtPriceX96) / params.tickSpacing * params.tickSpacing;
+        int24 halfWidth = int24(int256(vm.envOr("INIT_HALF_WIDTH", uint256(600))));
+        hook.initializePool(sqrtPriceX96, centre - halfWidth, centre + halfWidth);
+
+        console2.log("PropAmmReference:", address(priceReference));
+        console2.log("CuratedVaultHook:", address(hook));
+        console2.log("pool id:");
+        console2.logBytes32(PoolId.unwrap(hook.poolId()));
+        console2.log("initial tick, range:");
+        console2.logInt(centre);
+        console2.logInt(centre - halfWidth);
+        console2.logInt(centre + halfWidth);
+    }
+
+    /// @dev The hook's permissions live in its address: mine a CREATE2 salt whose address carries
+    /// exactly `beforeInitialize` and `beforeAddLiquidity`, and deploy through the deterministic proxy.
+    function _deployHook(CuratedVaultHook.Params memory params) internal returns (CuratedVaultHook hook) {
+        uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
+        bytes memory constructorArgs = abi.encode(params);
+        (address expected, bytes32 salt) =
+            HookMiner.find(CREATE2_DEPLOYER, flags, type(CuratedVaultHook).creationCode, constructorArgs);
+
+        (bool ok,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, type(CuratedVaultHook).creationCode, constructorArgs));
+        if (!ok || expected.code.length == 0) revert Create2Failed();
+        hook = CuratedVaultHook(expected);
+    }
+
+    /// @dev The five router venues that are cheapest to read; `VENUES` (comma-separated) overrides them.
+    function _venues() internal view returns (address[] memory venues) {
+        venues = new address[](5);
+        venues[0] = 0x77047Af6CD8f7f84d96A020a2833d24916b75FDE; // Stelaxis
+        venues[1] = 0x4367985A63063fc970b009c6E599e9225181f551; // Goliath
+        venues[2] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
+        venues[3] = 0x20861433D9119B866EEB398cb1ad46652A3cF953; // TaurusFi
+        venues[4] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
+        venues = vm.envOr("VENUES", ",", venues);
+    }
+}
