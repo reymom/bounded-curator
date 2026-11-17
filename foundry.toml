@@ -5,7 +5,7 @@ libs = ["lib"]
 solc_version = "0.8.26"
 evm_version = "cancun"
 optimizer = true
-optimizer_runs = 1_000_000
+optimizer_runs = 200
 bytecode_hash = "none"
 fs_permissions = [{ access = "read", path = "test/fixtures/" }]
 
@@ -16,3 +16,8 @@ line_length = 120
 # Default for the fork tests; an archive endpoint, because they pin a past block.
 # MAINNET_RPC_URL overrides it.
 mainnet = { endpoint = "https://eth.drpc.org", retries = 12, retry_backoff = 1500 }
+
+[invariant]
+runs = 64
+depth = 64
+fail_on_revert = false

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {IPropAMM} from "./interfaces/IPropAMM.sol";
+import {IPriceReference} from "./interfaces/IPriceReference.sol";
 
 interface IERC20Balance {
     function balanceOf(address account) external view returns (uint256);
@@ -20,19 +21,7 @@ interface IERC20Balance {
 /// Venue quotes are state-mutating calls into contracts this one does not control, so every call is
 /// gas-capped, a failed or malformed answer only drops that venue, and the token balances this
 /// contract holds are required not to fall across a read.
-contract PropAmmReference {
-    /// @notice One aggregated reading.
-    /// @param mid Median of the surviving venues' mids.
-    /// @param bestBid Highest bid among the surviving venues.
-    /// @param bestAsk Lowest ask among the surviving venues. Can be below `bestBid`: venues cross each other.
-    /// @param venuesUsed Number of surviving venues.
-    struct Reading {
-        uint256 mid;
-        uint256 bestBid;
-        uint256 bestAsk;
-        uint256 venuesUsed;
-    }
-
+contract PropAmmReference is IPriceReference {
     /// @notice Aggregation parameters, packed in one slot.
     /// @param maxDeviationBps Largest distance from the median, in basis points, a venue's mid may have.
     /// @param minVenues Smallest number of surviving venues that makes a reading.
@@ -49,9 +38,11 @@ contract PropAmmReference {
     /// @dev Amounts above this are treated as a failed quote, so no venue answer can overflow the arithmetic.
     uint256 internal constant MAX_AMOUNT = type(uint128).max;
 
-    /// @notice The token priced (WETH in a WETH/USDC reference).
+    /// @inheritdoc IPriceReference
+    /// @dev WETH in a WETH/USDC reference.
     address public immutable base;
-    /// @notice The token prices are expressed in (USDC in a WETH/USDC reference).
+    /// @inheritdoc IPriceReference
+    /// @dev USDC in a WETH/USDC reference.
     address public immutable quote;
     /// @notice The base-token amount every venue is asked to price.
     uint256 public immutable baseAmount;
@@ -118,9 +109,8 @@ contract PropAmmReference {
         if (reading.venuesUsed < required) revert InsufficientVenues(quoted, reading.venuesUsed, required);
     }
 
-    /// @notice Reads the reference without reverting when too few venues answer.
-    /// @return ok False when fewer than `minVenues` venues survived; `reading` is then not a reference.
-    /// @return reading The reading over whatever venues survived.
+    /// @inheritdoc IPriceReference
+    /// @dev `ok` is false when fewer than `minVenues` venues survived; `reading` then covers whatever did.
     function tryRead() external returns (bool ok, Reading memory reading) {
         (reading,) = _read();
         ok = reading.venuesUsed >= config.minVenues;
