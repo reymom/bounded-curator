@@ -631,13 +631,14 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         if (liquidity != 0) _collectFees();
         (uint256 idle0, uint256 idle1) = idleBalances();
 
-        // An empty vault (never used, or emptied down to nothing) starts over: shares are liquidity.
-        first = liquidity == 0 && idle0 == 0 && idle1 == 0;
+        // A vault without shares, or one that holds nothing, starts over: shares are liquidity.
+        // Tokens sent to it before the first deposit belong to that deposit's shares.
+        uint256 supply = totalSupply();
+        first = supply == 0 || (liquidity == 0 && idle0 == 0 && idle1 == 0);
         if (first) {
             if (shares < MINIMUM_FIRST_DEPOSIT) revert FirstDepositTooSmall();
             liquidityDelta = shares;
         } else {
-            uint256 supply = totalSupply();
             liquidityDelta = FullMath.mulDivRoundingUp(liquidity, shares, supply);
             toIdle0 = FullMath.mulDivRoundingUp(idle0, shares, supply);
             toIdle1 = FullMath.mulDivRoundingUp(idle1, shares, supply);

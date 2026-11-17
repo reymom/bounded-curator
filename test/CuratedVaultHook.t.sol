@@ -143,6 +143,30 @@ contract CuratedVaultHookTest is VaultSetup {
         hook.deposit(1e5, type(uint256).max, type(uint256).max, alice);
     }
 
+    function test_deposit_firstWorksAfterTokensWereSentToTheVault() public {
+        // One unit of either token, sent before anybody deposited.
+        IERC20(Currency.unwrap(currency0)).transfer(address(hook), 1);
+        IERC20(Currency.unwrap(currency1)).transfer(address(hook), 1);
+
+        uint256 shares = _seed(alice);
+        assertEq(hook.totalSupply(), shares);
+        assertEq(hook.balanceOf(alice), shares - hook.MINIMUM_SHARES());
+        assertEq(hook.positionLiquidity(), shares);
+
+        // What was sent is the supply's: the next deposit adds to it pro rata, and alice takes
+        // her part of it out.
+        vm.prank(bob);
+        hook.deposit(shares, type(uint256).max, type(uint256).max, bob);
+        (uint256 idle0, uint256 idle1) = hook.idleBalances();
+        assertEq(idle0, 2);
+        assertEq(idle1, 2);
+        uint256 held = hook.balanceOf(alice);
+        vm.prank(alice);
+        (uint256 out0, uint256 out1) = hook.withdraw(held, 0, 0, alice);
+        assertGt(out0, 0);
+        assertGt(out1, 0);
+    }
+
     function test_deposit_secondIsProRata() public {
         uint256 seeded = _seed(alice);
         (uint256 total0, uint256 total1) = hook.totalAssets();
