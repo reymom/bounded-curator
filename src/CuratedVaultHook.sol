@@ -147,6 +147,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     uint32 internal _rebalancesInBlock;
     /// @notice The block in which `Refused` was last emitted for an intent.
     mapping(bytes32 intentHash => uint256) public lastRefusedBlock;
+    /// @notice The most shares that can exist after a deposit; zero means no cap. A guarded launch:
+    /// it bounds what an unaudited vault can hold, and it never stops a withdrawal.
+    uint256 public shareCap;
 
     //---------//
     // Events  //
@@ -196,6 +199,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     event CuratorProposed(address indexed newCurator, uint256 from);
     event NonceInvalidated(uint256 newNonce);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event ShareCapSet(uint256 shareCap);
 
     //---------//
     // Errors  //
@@ -220,6 +224,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     error InvalidNonce(uint256 expected);
     error RebalanceRefused(Refusal reason);
     error OnlySelf();
+    error ShareCapExceeded(uint256 shareCap);
 
     //------------//
     // Modifiers  //
@@ -357,6 +362,12 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         emit NonceInvalidated(++nonce);
     }
 
+    /// @notice Sets the most shares that can exist after a deposit; zero lifts the cap.
+    function setShareCap(uint256 shareCap_) external onlyOwner {
+        shareCap = shareCap_;
+        emit ShareCapSet(shareCap_);
+    }
+
     function transferOwnership(address newOwner) external onlyOwner {
         if (newOwner == address(0)) revert ZeroAddress();
         emit OwnershipTransferred(owner, newOwner);
@@ -444,6 +455,8 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         if (!initialized) revert NotInitialized();
         if (shares == 0) revert ZeroShares();
         if (recipient == address(0)) revert ZeroAddress();
+        uint256 cap = shareCap;
+        if (cap != 0 && totalSupply() + shares > cap) revert ShareCapExceeded(cap);
 
         bytes memory result = poolManager.unlock(
             abi.encode(PositionLib.Action.Deposit, abi.encode(msg.sender, shares, amount0Max, amount1Max))

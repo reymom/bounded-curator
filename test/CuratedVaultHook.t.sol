@@ -242,6 +242,39 @@ contract CuratedVaultHookTest is VaultSetup {
         assertEq(hook.positionLiquidity(), seeded + seeded / 2);
     }
 
+    function test_shareCap_boundsDepositsAndNeverWithdrawals() public {
+        uint256 seeded = _seed(alice);
+        vm.expectEmit(address(hook));
+        emit CuratedVaultHook.ShareCapSet(seeded + seeded / 2);
+        hook.setShareCap(seeded + seeded / 2);
+
+        // A deposit that would pass the cap reverts; one that reaches it exactly goes in.
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(CuratedVaultHook.ShareCapExceeded.selector, seeded + seeded / 2));
+        hook.deposit(seeded / 2 + 1, type(uint256).max, type(uint256).max, bob);
+        vm.prank(bob);
+        hook.deposit(seeded / 2, type(uint256).max, type(uint256).max, bob);
+        assertEq(hook.totalSupply(), hook.shareCap());
+
+        // A cap below the supply stops deposits and leaves every exit open.
+        hook.setShareCap(1);
+        uint256 aliceShares = hook.balanceOf(alice);
+        vm.prank(alice);
+        hook.withdraw(aliceShares, 0, 0, alice);
+        assertEq(hook.balanceOf(alice), 0);
+
+        // Zero lifts the cap.
+        hook.setShareCap(0);
+        vm.prank(bob);
+        hook.deposit(seeded, type(uint256).max, type(uint256).max, bob);
+    }
+
+    function test_shareCap_onlyOwner() public {
+        vm.prank(alice);
+        vm.expectRevert(CuratedVaultHook.NotOwner.selector);
+        hook.setShareCap(1);
+    }
+
     function test_deposit_respectsMaxAmounts() public {
         uint256 seeded = _seed(alice);
         vm.prank(bob);
@@ -755,6 +788,8 @@ contract CuratedVaultHookTest is VaultSetup {
     }
 
     function test_constructor_rejectsInvalidDeployments() public {
+        // Mining a salt for each deployment below costs more gas than one test is given.
+        vm.pauseGasMetering();
         CuratedVaultHook.Params memory params = CuratedVaultHook.Params({
             poolManager: manager,
             priceReference: ref,
