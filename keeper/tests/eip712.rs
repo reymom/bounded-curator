@@ -229,8 +229,37 @@ fn a_submission_names_how_it_is_sent() {
     let back: Via = serde_json::from_str(&serde_json::to_string(&traded.via).unwrap()).unwrap();
     assert_eq!(back, expected);
 
+    let wake: Submission = serde_json::from_str(&body(r#""via":{"kind":"wake"},"#)).unwrap();
+    assert_eq!(
+        wake.via,
+        Via::Wake {
+            venues: None,
+            amount: None,
+            min_amount_out: None
+        }
+    );
+    assert!(wake.via.wake().is_some() && wake.via.trade_back().is_none());
+    let both: Submission = serde_json::from_str(&body(
+        r#""via":{"kind":"wakeTradeBack","venues":["0x77047Af6CD8f7f84d96A020a2833d24916b75FDE"],"amount":"25000000000000",
+            "minAmountOut":"50000","targetDeviationBps":1,"maxAmount0In":"9"},"#,
+    ))
+    .unwrap();
+    let request = both.via.wake().unwrap();
+    assert_eq!(request.venues.unwrap().len(), 1);
+    assert_eq!(request.amount, Some(U256::from(25_000_000_000_000u64)));
+    assert_eq!(request.min_amount_out, Some(U256::from(50_000u64)));
+    assert_eq!(both.via.trade_back(), Some((1, Some(U256::from(9)), None)));
+    assert_eq!(
+        (wake.via.name(), both.via.name()),
+        ("wake", "wakeTradeBack")
+    );
+
     // A way of sending this build does not know is refused, not sent as something else.
-    assert!(serde_json::from_str::<Submission>(&body(r#""via":{"kind":"wake"},"#)).is_err());
+    assert!(serde_json::from_str::<Submission>(&body(r#""via":{"kind":"flash"},"#)).is_err());
+    assert!(serde_json::from_str::<Submission>(&body(
+        r#""via":{"kind":"wake","sellBase":false},"#
+    ))
+    .is_err());
     assert!(serde_json::from_str::<Submission>(&body(
         r#""via":{"kind":"tradeBack","maxAmountIn":"7"},"#
     ))

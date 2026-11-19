@@ -10,4 +10,6 @@ pub mod keeper;
 pub mod machine;
 pub mod refusal;
 pub mod signer;
+pub mod stats;
 pub mod store;
+pub mod wake;

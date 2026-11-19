@@ -185,7 +185,11 @@ mod tests {
                 tx_hash: B256::repeat_byte(9),
                 block: 77,
                 by_keeper: true,
+                gas_used: Some(645_618),
+                effective_gas_price: Some(432_000_000),
+                woken_mask: None,
             };
+            (executed.gas_used, executed.gas_cost_wei) = (645_618, 278_906_976_000_000);
             store.update(&executed).unwrap();
             let mut waiting = record(3);
             waiting.attempts = 4;
@@ -202,6 +206,7 @@ mod tests {
         );
         assert_eq!(all[0].status.name(), "executed");
         assert_eq!(all[0].attempts, 58);
+        assert_eq!(all[0].gas_cost_wei, 278_906_976_000_000);
         let pending = store.pending();
         assert_eq!(pending.len(), 2);
         assert_eq!(pending[1].attempts, 4);

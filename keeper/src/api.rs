@@ -16,8 +16,9 @@ use serde_json::json;
 use crate::{
     chain::Chain,
     config::Config,
-    intent::{recover, Record, Submission, Via},
+    intent::{recover, Record, Submission},
     keeper::{now, Health},
+    stats::Stats,
     store::Store,
 };
 
@@ -32,6 +33,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/stats", get(stats))
         .route("/intents", get(list).post(submit))
         .route("/intents/{hash}", get(status))
         .with_state(state)
@@ -76,9 +78,15 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "keeper": state.chain.keeper(),
         "route": state.config.route,
         "helper": state.config.helper,
+        "wake": state.chain.wake_limits(),
         "pending": state.store.pending().len(),
         "loop": health,
     }))
+}
+
+/// Counts, waits and cost over every intent the keeper holds.
+async fn stats(State(state): State<AppState>) -> Json<Stats> {
+    Json(crate::stats::stats(&state.store.list()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,17 +156,16 @@ async fn accept(state: &AppState, submission: Submission) -> Result<Record, ApiE
     if submission.via.uses_helper() && !chain.has_helper() {
         return Err(rejected("this keeper has no helper configured"));
     }
-    if let Via::TradeBack {
-        max_amount0_in,
-        max_amount1_in,
-        ..
-    } = &submission.via
-    {
-        if chain.trade_amounts(*max_amount0_in, *max_amount1_in) == Default::default() {
+    if let Some((_, max0, max1)) = submission.via.trade_back() {
+        if chain.trade_amounts(max0, max1) == Default::default() {
             return Err(rejected(
                 "the keeper's helper caps leave nothing to trade with",
             ));
         }
+    }
+    // A wake may narrow the keeper's: fewer venues, a smaller amount, a higher floor.
+    if let Some(request) = submission.via.wake() {
+        chain.wake_limits().resolve(&request).map_err(rejected)?;
     }
 
     // The vault's own hash of the same fields: a mismatch means this is not the vault's domain.

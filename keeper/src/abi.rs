@@ -43,6 +43,16 @@ sol! {
 
     #[sol(rpc)]
     interface IRebalanceHelper {
+        /// What to sell to which makers ahead of a rebalance.
+        struct Wake {
+            address[] venues;
+            bool sellBase;
+            uint256 amount;
+            uint256 minAmountOut;
+        }
+
+        event Woken(address indexed keeper, uint256 wokenMask);
+
         /// The helper's own error: no reference in this block, so no price to trade towards.
         error NoReference();
 
@@ -54,6 +64,18 @@ sol! {
             uint256 maxAmount0In,
             uint256 maxAmount1In
         ) external returns (bool zeroForOne, uint256 amountIn, uint256 amountOut);
+
+        function wakeAndRebalance(RebalanceIntent calldata intent, bytes calldata signature, Wake calldata wake)
+            external
+            returns (uint256 wokenMask);
+        function wakeTradeBackAndRebalance(
+            RebalanceIntent calldata intent,
+            bytes calldata signature,
+            Wake calldata wake,
+            uint256 targetDeviationBps,
+            uint256 maxAmount0In,
+            uint256 maxAmount1In
+        ) external returns (uint256 wokenMask, bool zeroForOne, uint256 amountIn, uint256 amountOut);
     }
 
     #[sol(rpc)]

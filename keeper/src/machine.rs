@@ -267,6 +267,55 @@ mod tests {
         assert_eq!(decide(&with_helper), Step::Submit(Call::Own));
     }
 
+    /// A wake cannot be seen on mined state: the makers' quotes it brings exist only in the
+    /// builder's block. So on the Titan route nothing a simulation says about the block holds a
+    /// helper call back, and only what no block changes stops it.
+    #[test]
+    fn titan_sends_a_wake_every_block_until_something_permanent() {
+        let wake = |simulation| View {
+            uses_helper: true,
+            ..view(Route::Titan, simulation)
+        };
+        for simulation in [
+            refused(Refusal::NoReference),
+            Simulation::Reverts(Revert::HelperNoReference),
+            refused(Refusal::RangeOffReference),
+            refused(Refusal::PoolOffReference),
+            refused(Refusal::NoSwapQuote),
+            refused(Refusal::QuoteOffReference),
+            refused(Refusal::SwapBelowFloor),
+            refused(Refusal::SwapFailed),
+            refused(Refusal::PoolPriceMoved),
+            refused(Refusal::RateLimited),
+            Simulation::Reverts(Revert::Other("0x".into())),
+            Simulation::Unavailable("timeout".into()),
+            Simulation::Executes,
+        ] {
+            assert_eq!(
+                decide(&wake(simulation.clone())),
+                Step::Submit(Call::Own),
+                "{simulation:?}"
+            );
+        }
+        assert_eq!(
+            decide(&wake(Simulation::Reverts(Revert::InvalidSignature))),
+            Step::Refuse("InvalidSignature".into())
+        );
+        for reason in [Refusal::InvalidRange, Refusal::RangeTooNarrow] {
+            assert!(matches!(decide(&wake(refused(reason))), Step::Refuse(_)));
+        }
+        assert_eq!(decide(&wake(refused(Refusal::Expired))), Step::Expire);
+        // A spent nonce is settled by the next pass's precheck, which stops the sending.
+        let spent = Simulation::Reverts(Revert::InvalidNonce {
+            expected: U256::from(4),
+        });
+        assert!(matches!(decide(&wake(spent)), Step::Wait(_)));
+        assert_eq!(
+            precheck(U256::from(3), 1_000, U256::from(4), 10),
+            Precheck::NonceSpent
+        );
+    }
+
     #[test]
     fn no_route_sends_under_the_base_fee() {
         for route in [Route::Titan, Route::Public, Route::Direct] {

@@ -23,8 +23,12 @@ password_file = "~/.config/uhi11-hookathon/keystore.pass"
 # Fees per gas, in gwei. Nothing is sent while the base fee is above max_fee_gwei.
 priority_fee_gwei = 0.3
 max_fee_gwei = 1.0
-# Fixed, because a rebalance cannot be estimated on a state without a reference.
-gas_limit = 3000000
+# Gas limits are fixed per kind of call, because a rebalance cannot be estimated on a state
+# without a reference.
+gas_limit = 3000000                  # rebalance, tryRebalance
+gas_limit_trade_back = 3000000       # tradeBackAndRebalance
+gas_limit_wake = 4500000             # wakeAndRebalance; nine sales and the reads used about 3.4M live
+gas_limit_wake_trade_back = 5000000  # wakeTradeBackAndRebalance
 
 # How often to look for a new block, in milliseconds.
 poll_interval_ms = 2000
@@ -38,3 +42,23 @@ public_retry_blocks = 5
 # Zero (the default) for both means no helper trades.
 helper_max_amount0_in = "0"
 helper_max_amount1_in = "0"
+
+# The wake: small sales to the makers ahead of a rebalance, paid by the keeper. A request may name
+# fewer venues, a smaller amount or a higher floor, never the opposite.
+# Stelaxis, Goliath, Bebop, El Zorro, Metric, Kipseli, Tempest: mainnet WETH/USDC.
+wake_venues = [
+  "0x77047Af6CD8f7f84d96A020a2833d24916b75FDE",
+  "0x4367985A63063fc970b009c6E599e9225181f551",
+  "0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a",
+  "0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3",
+  "0x99Ab7c1C5eab47801F7937075998527a550fbA8a",
+  "0x71e790dd841c8A9061487cb3E78C288E75cE0B3d",
+  "0x00000003f1ec2379e79F58E12EC6C4F51Ee92149",
+]
+# true sells the reference's base token (WETH), false its quote token (USDC).
+wake_sell_base = true
+# Sold to each maker: 0.00005 WETH.
+wake_amount = "50000000000000"
+# Least accepted from each maker for wake_amount: 0.085 USDC, a floor of 1,700 USDC per WETH.
+# A placeholder: set it a few percent under the market before a run.
+wake_min_amount_out = "85000"

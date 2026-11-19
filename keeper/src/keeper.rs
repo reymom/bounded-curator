@@ -11,9 +11,9 @@ use serde::Serialize;
 use tracing::{debug, info, warn};
 
 use crate::{
-    chain::{Chain, Head, Landed},
+    chain::{Chain, Head, Outcome},
     config::Config,
-    intent::{Record, Status},
+    intent::{Record, Status, Via},
     machine::{decide, precheck, waiting_note, Call, Precheck, Route, Simulation, Step, View},
     store::Store,
 };
@@ -93,25 +93,36 @@ impl Keeper {
         // 1. Did a transaction of ours land?
         let mut unmined = Vec::with_capacity(record.tx_hashes.len());
         for tx_hash in std::mem::take(&mut record.tx_hashes) {
-            match self.chain.landed(tx_hash, record.hash).await? {
-                None => unmined.push(tx_hash),
-                Some(Landed::Executed { block }) => {
-                    info!(intent = %record.hash, tx = %tx_hash, block, attempts = record.attempts, "executed");
+            let Some(landed) = self.chain.landed(tx_hash, record.hash).await? else {
+                unmined.push(tx_hash);
+                continue;
+            };
+            // Whatever it did, the keeper paid for it.
+            record.gas_used += landed.gas_used;
+            record.gas_cost_wei += landed.cost_wei();
+            let block = landed.block;
+            match landed.outcome {
+                Outcome::Executed => {
+                    info!(intent = %record.hash, tx = %tx_hash, block, attempts = record.attempts,
+                        gas_used = landed.gas_used, gas_price = landed.effective_gas_price, "executed");
                     record.tx_hashes = unmined;
                     record.waiting_on = None;
                     record.status = Status::Executed {
                         tx_hash,
                         block,
                         by_keeper: true,
+                        gas_used: Some(landed.gas_used),
+                        effective_gas_price: Some(landed.effective_gas_price as u64),
+                        woken_mask: landed.woken_mask,
                     };
                     return self.store.update(&record);
                 }
-                Some(Landed::Refused { block, reason }) => {
+                Outcome::Refused(reason) => {
                     info!(intent = %record.hash, tx = %tx_hash, block, reason, "refused in a mined transaction");
                     record.waiting_on =
                         Some(format!("{reason} in block {block} (transaction {tx_hash})"));
                 }
-                Some(Landed::Nothing { block, reverted }) => {
+                Outcome::Nothing { reverted } => {
                     let what = if reverted { "reverted" } else { "did nothing" };
                     warn!(intent = %record.hash, tx = %tx_hash, block, "transaction {what}");
                     record.waiting_on =
@@ -138,7 +149,16 @@ impl Keeper {
                 record.status = match self.chain.find_execution(record.hash, record.received_block).await {
                     Ok(Some((tx_hash, block))) => {
                         info!(intent = %record.hash, tx = %tx_hash, block, "executed by another transaction");
-                        Status::Executed { tx_hash, block, by_keeper: false }
+                        // Somebody else's transaction: its gas is recorded, and is not the keeper's cost.
+                        let theirs = self.chain.landed(tx_hash, record.hash).await.ok().flatten();
+                        Status::Executed {
+                            tx_hash,
+                            block,
+                            by_keeper: false,
+                            gas_used: theirs.as_ref().map(|l| l.gas_used),
+                            effective_gas_price: theirs.as_ref().map(|l| l.effective_gas_price as u64),
+                            woken_mask: theirs.as_ref().and_then(|l| l.woken_mask),
+                        }
                     }
                     Ok(None) => Status::Refused {
                         reason: format!(
@@ -205,7 +225,11 @@ impl Keeper {
             Step::Submit(call) => {
                 let (to, data) = self.chain.call_data(&record, call)?;
                 let nonce = self.chain.keeper_nonce(route != Route::Titan).await?;
-                let signed = self.chain.sign(to, data, nonce).await?;
+                let gas_limit = match call {
+                    Call::TryRebalance => self.chain.gas_limit_for(&Via::Rebalance),
+                    Call::Own => self.chain.gas_limit_for(&record.via),
+                };
+                let signed = self.chain.sign(to, data, nonce, gas_limit).await?;
                 match route {
                     Route::Titan => self.chain.send_titan_bundle(&signed, target).await?,
                     Route::Public => self.chain.send_public(&signed).await?,

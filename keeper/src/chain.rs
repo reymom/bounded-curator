@@ -20,6 +20,7 @@ use crate::{
     intent::{Record, Via},
     machine::{Call, Simulation},
     refusal::{Refusal, Revert},
+    wake::WakeLimits,
 };
 
 /// ERC-1271's magic value: `isValidSignature(bytes32,bytes)`'s own selector.
@@ -41,15 +42,33 @@ pub struct Signed {
     pub hash: B256,
 }
 
-/// What a mined transaction of the keeper did to an intent.
+/// A mined transaction, read for what it did to an intent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Landed {
+pub struct Landed {
+    pub block: u64,
+    pub gas_used: u64,
+    /// Wei per gas the transaction paid.
+    pub effective_gas_price: u128,
+    /// The helper's `Woken` mask, when the transaction went through a wake.
+    pub woken_mask: Option<u64>,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
     /// The vault emitted `Rebalanced` for the intent.
-    Executed { block: u64 },
+    Executed,
     /// `tryRebalance` recorded a refusal.
-    Refused { block: u64, reason: String },
+    Refused(String),
     /// Mined without either event: reverted, or refused in a block that already had the record.
-    Nothing { block: u64, reverted: bool },
+    Nothing { reverted: bool },
+}
+
+impl Landed {
+    pub fn cost_wei(&self) -> u128 {
+        self.effective_gas_price
+            .saturating_mul(self.gas_used as u128)
+    }
 }
 
 #[derive(Clone)]
@@ -61,7 +80,8 @@ pub struct Chain {
     chain_id: u64,
     vault: Address,
     helper: Option<Address>,
-    gas_limit: u64,
+    wake: WakeLimits,
+    config: Config,
     max_fee: u128,
     priority_fee: u128,
     helper_cap0: U256,
@@ -86,7 +106,8 @@ impl Chain {
             chain_id: config.chain_id,
             vault: config.vault,
             helper: config.helper,
-            gas_limit: config.gas_limit,
+            wake: config.wake_limits(),
+            config: config.clone(),
             max_fee: config.max_fee_wei(),
             priority_fee: config.priority_fee_wei(),
             helper_cap0: config.helper_max_amount0_in,
@@ -225,26 +246,67 @@ impl Chain {
             (Call::Own, Via::Rebalance) => {
                 vault_call(ICuratedVaultHook::rebalanceCall { intent, signature }.abi_encode())
             }
-            (
-                Call::Own,
-                Via::TradeBack {
-                    target_deviation_bps,
-                    max_amount0_in,
-                    max_amount1_in,
-                },
-            ) => {
+            (Call::Own, via) => {
                 let helper = self.helper.context("no helper is configured")?;
-                let (max0, max1) = self.trade_amounts(*max_amount0_in, *max_amount1_in);
-                let call = IRebalanceHelper::tradeBackAndRebalanceCall {
-                    intent,
-                    signature,
-                    targetDeviationBps: U256::from(*target_deviation_bps),
-                    maxAmount0In: max0,
-                    maxAmount1In: max1,
+                let wake = match via.wake() {
+                    Some(request) => {
+                        let wake = self.wake.resolve(&request).map_err(|e| anyhow!(e))?;
+                        Some(IRebalanceHelper::Wake {
+                            venues: wake.venues,
+                            sellBase: wake.sell_base,
+                            amount: wake.amount,
+                            minAmountOut: wake.min_amount_out,
+                        })
+                    }
+                    None => None,
                 };
-                (helper, call.abi_encode().into())
+                let trade = via.trade_back().map(|(target, max0, max1)| {
+                    let (max0, max1) = self.trade_amounts(max0, max1);
+                    (U256::from(target), max0, max1)
+                });
+                let data = match (wake, trade) {
+                    (None, Some((target, max0, max1))) => {
+                        IRebalanceHelper::tradeBackAndRebalanceCall {
+                            intent,
+                            signature,
+                            targetDeviationBps: target,
+                            maxAmount0In: max0,
+                            maxAmount1In: max1,
+                        }
+                        .abi_encode()
+                    }
+                    (Some(wake), None) => IRebalanceHelper::wakeAndRebalanceCall {
+                        intent,
+                        signature,
+                        wake,
+                    }
+                    .abi_encode(),
+                    (Some(wake), Some((target, max0, max1))) => {
+                        IRebalanceHelper::wakeTradeBackAndRebalanceCall {
+                            intent,
+                            signature,
+                            wake,
+                            targetDeviationBps: target,
+                            maxAmount0In: max0,
+                            maxAmount1In: max1,
+                        }
+                        .abi_encode()
+                    }
+                    (None, None) => bail!("the kind {} has no call", via.name()),
+                };
+                (helper, data.into())
             }
         })
+    }
+
+    /// The most the keeper does in a wake.
+    pub fn wake_limits(&self) -> &WakeLimits {
+        &self.wake
+    }
+
+    /// The gas limit of the transaction that carries an intent sent `via`.
+    pub fn gas_limit_for(&self, via: &Via) -> u64 {
+        self.config.gas_limit_for(via)
     }
 
     /// What the keeper is willing to pay in a helper trade: the intent's amounts, never above the
@@ -285,14 +347,20 @@ impl Chain {
     }
 
     /// Signs an EIP-1559 transaction with the configured fees and gas limit.
-    pub async fn sign(&self, to: Address, data: Bytes, nonce: u64) -> Result<Signed> {
+    pub async fn sign(
+        &self,
+        to: Address,
+        data: Bytes,
+        nonce: u64,
+        gas_limit: u64,
+    ) -> Result<Signed> {
         let request = TransactionRequest::default()
             .with_from(self.keeper)
             .with_to(to)
             .with_input(data)
             .with_nonce(nonce)
             .with_chain_id(self.chain_id)
-            .with_gas_limit(self.gas_limit)
+            .with_gas_limit(gas_limit)
             .with_max_fee_per_gas(self.max_fee)
             .with_max_priority_fee_per_gas(self.priority_fee);
         let envelope = NetworkTransactionBuilder::<Ethereum>::build(request, &self.wallet)
@@ -347,33 +415,43 @@ impl Chain {
     }
 
     fn read_receipt(&self, receipt: &TransactionReceipt, intent_hash: B256) -> Landed {
-        let block = receipt.block_number.unwrap_or_default();
-        let mut refused = None;
+        let mut outcome = Outcome::Nothing {
+            reverted: !receipt.status(),
+        };
+        let mut woken_mask = None;
         for log in receipt.logs() {
+            let topic0 = log.topics().first();
+            if Some(log.address()) == self.helper
+                && topic0 == Some(&IRebalanceHelper::Woken::SIGNATURE_HASH)
+            {
+                if let Ok(event) = IRebalanceHelper::Woken::decode_log_data(log.data()) {
+                    // A wake names at most 64 venues, so the mask fits.
+                    woken_mask = Some(event.wokenMask.saturating_to::<u64>());
+                }
+                continue;
+            }
             if log.address() != self.vault || log.topics().get(1) != Some(&intent_hash) {
                 continue;
             }
-            match log.topics().first() {
-                Some(&ICuratedVaultHook::Rebalanced::SIGNATURE_HASH) => {
-                    return Landed::Executed { block }
+            if topic0 == Some(&ICuratedVaultHook::Rebalanced::SIGNATURE_HASH) {
+                outcome = Outcome::Executed;
+            } else if topic0 == Some(&ICuratedVaultHook::Refused::SIGNATURE_HASH)
+                && outcome != Outcome::Executed
+            {
+                if let Ok(event) = ICuratedVaultHook::Refused::decode_log_data(log.data()) {
+                    outcome = Outcome::Refused(match Refusal::from_u8(event.reason) {
+                        Some(reason) => reason.to_string(),
+                        None => format!("Refusal({})", event.reason),
+                    });
                 }
-                Some(&ICuratedVaultHook::Refused::SIGNATURE_HASH) => {
-                    if let Ok(event) = ICuratedVaultHook::Refused::decode_log_data(log.data()) {
-                        refused = Some(match Refusal::from_u8(event.reason) {
-                            Some(reason) => reason.to_string(),
-                            None => format!("Refusal({})", event.reason),
-                        });
-                    }
-                }
-                _ => {}
             }
         }
-        match refused {
-            Some(reason) => Landed::Refused { block, reason },
-            None => Landed::Nothing {
-                block,
-                reverted: !receipt.status(),
-            },
+        Landed {
+            block: receipt.block_number.unwrap_or_default(),
+            gas_used: receipt.gas_used,
+            effective_gas_price: receipt.effective_gas_price,
+            woken_mask,
+            outcome,
         }
     }
 

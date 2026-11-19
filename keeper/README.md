@@ -44,12 +44,19 @@ alone is enough. `keeper.example.toml` lists every key.
 | `password_file` | required | File holding the keystore's password |
 | `priority_fee_gwei` | 0.3 | Priority fee per gas |
 | `max_fee_gwei` | 1.0 | Max fee per gas; nothing is sent while the base fee is above it |
-| `gas_limit` | 3,000,000 | Of every transaction |
+| `gas_limit` | 3,000,000 | Of a plain `rebalance` or `tryRebalance` |
+| `gas_limit_trade_back` | 3,000,000 | Of `tradeBackAndRebalance` |
+| `gas_limit_wake` | 4,500,000 | Of `wakeAndRebalance` |
+| `gas_limit_wake_trade_back` | 5,000,000 | Of `wakeTradeBackAndRebalance` |
 | `poll_interval_ms` | 2,000 | How often to look for a new block |
 | `store` | `keeper-intents.jsonl` | The intents file |
 | `listen` | `127.0.0.1:8787` | The API's address |
 | `public_retry_blocks` | 5 | `public` route: blocks between two attempts of an intent |
 | `helper_max_amount0_in`, `helper_max_amount1_in` | 0 | Most the keeper pays in one helper trade |
+| `wake_venues` | seven mainnet makers | Whom a wake sells to; `[]` for no wakes |
+| `wake_sell_base` | true | Sell the reference's base token (WETH), or its quote token |
+| `wake_amount` | 50000000000000 | Sold to each maker: 0.00005 WETH |
+| `wake_min_amount_out` | 85000 | Least accepted for it: 0.085 USDC, a floor of 1,700 USDC per WETH |
 
 The key is read from the keystore at start and held in memory by the signer. The keeper does not
 log, print or write the key or the password, and a failed decryption reports only the keystore's
@@ -96,8 +103,13 @@ held (200).
 ```json
 {
   "hash": "0x1e8d…cd9a",
-  "status": { "state": "executed", "txHash": "0x…", "block": 26431107, "byKeeper": true },
+  "status": {
+    "state": "executed", "txHash": "0x…", "block": 26431107, "byKeeper": true,
+    "gasUsed": 645618, "effectiveGasPrice": 432000000, "wokenMask": null
+  },
   "attempts": 58,
+  "gasUsed": 645618,
+  "gasCostWei": "278906976000000",
   "lastTargetBlock": 26431107,
   "waitingOn": null,
   "txHashes": [],
@@ -113,13 +125,32 @@ held (200).
   (`NoReference`, `PoolOffReference`, …). The builder's state for the next block is not the mined
   one, so on the Titan route this is a hint and the bundle is sent regardless.
 - `executed`: a transaction emitted the vault's `Rebalanced` for this intent. `byKeeper` is false
-  when it was somebody else's transaction.
+  when it was somebody else's transaction. `gasUsed` and `effectiveGasPrice` (wei per gas) are the
+  executing transaction's, from its receipt; `wokenMask` is the helper's `Woken` mask when it went
+  through a wake, bit i set when the sale to the i-th venue filled.
 - `refused`: `reason` holds a refusal that no later block changes.
 - `expired`: the latest block's timestamp reached the deadline.
 
+The record's own `gasUsed` and `gasCostWei` add up every mined transaction of the keeper for the
+intent: the executing one, and on the `public` route the refused ones before it.
+
 `GET /intents` lists every record in the order received; `?status=pending` (or `executed`,
 `refused`, `expired`) filters. `GET /health` reports the keeper's address, the vault, the route,
-the number of pending intents and the loop's last pass.
+the configured wake, the number of pending intents and the loop's last pass.
+
+`GET /stats` sums the store up:
+
+```json
+{
+  "total": 6, "pending": 0, "executed": 5, "executedByKeeper": 5, "refused": 1, "expired": 0,
+  "medianBlocksWaited": 1, "p90BlocksWaited": 3, "maxBlocksWaited": 3,
+  "attempts": 7, "gasUsed": 9000000, "gasCostWei": "3888000000000000", "gasCostEth": "0.003888"
+}
+```
+
+Blocks waited run from the head at which an intent was accepted to the block it executed in, over
+the executed intents (nearest-rank percentiles, `null` while none has executed). The gas figures
+cover the keeper's own mined transactions; what the helper's trades and sales moved is not in them.
 
 There is no authentication. An intent is only accepted with the curator's signature, and the most
 a helper trade can spend is capped in the configuration, not by the request. The default address is
@@ -178,6 +209,8 @@ Each intent carries the call that takes it to the vault:
 |---|---|
 | `rebalance` (default) | `vault.rebalance(intent, signature)` |
 | `tradeBack` | `helper.tradeBackAndRebalance(intent, signature, targetDeviationBps, maxAmount0In, maxAmount1In)` |
+| `wake` | `helper.wakeAndRebalance(intent, signature, wake)` |
+| `wakeTradeBack` | `helper.wakeTradeBackAndRebalance(intent, signature, wake, targetDeviationBps, maxAmount0In, maxAmount1In)` |
 
 The kinds are the variants of `Via` in `src/intent.rs`, and `Chain::call_data` in `src/chain.rs`
 builds the call for each. Another helper function is one more variant and one more arm there; the
@@ -200,6 +233,41 @@ The keeper pays for that trade from its own balance and keeps what it buys, so:
   `maxAmount0In` and `maxAmount1In` can lower them and cannot raise them. With both caps at zero
   the keeper refuses `tradeBack` intents.
 
+### The wake
+
+A maker's quote lands in a block only ahead of a transaction that trades against that maker. A
+transaction that only reads the makers mostly finds nothing: measured on mainnet on 19 November
+2026, the reference formed for 1 read-only transaction in 20, and in 3 of 3 Titan-built blocks for
+a transaction that first sold a little to each maker. `wake` and `wakeTradeBack` send the intent
+through the helper's functions that make those sales first.
+
+The keeper pays for the sales, so the wake is its configuration: `wake_venues`, `wake_sell_base`,
+`wake_amount` and `wake_min_amount_out`. A request may narrow it and never widen it:
+
+```json
+"via": { "kind": "wake", "venues": ["0x7704…5FDE", "0x4367…f551"], "amount": "25000000000000", "minAmountOut": "45000" }
+```
+
+- `venues`: some of the configured ones, in the order to sell to them. Others are refused.
+- `amount`: at most the configured one.
+- `minAmountOut`: at least the configured price for the amount sold (`wake_min_amount_out` scaled
+  to `amount`, rounded up). Left out, it is that.
+- The side sold is not the request's to choose.
+
+`wakeTradeBack` takes the same fields and the trade back's. The keeper's address must hold the
+token sold and have approved the helper for it. A sale that fails is skipped by the helper; when
+the vault refuses, the whole transaction reverts and the sales with it.
+
+`wake_min_amount_out` is the keeper's protection against a maker filling far off the market. The
+default floor of 1,700 USDC per WETH is a placeholder: set it a few percent under the market before
+a run, and move it when the market moves.
+
+A wake cannot be simulated. The quotes it brings exist only in the builder's block, so on mined
+state the helper call reverts with `NoReference` almost always. On the Titan route the keeper sends
+it every block regardless, until the deadline, and stops only on what no block changes (signature,
+spent nonce, range). On the `public` and `direct` routes a helper call is sent only when it
+simulates, which for a wake means rarely: wakes belong on the Titan route.
+
 ## Tests
 
 ```
@@ -214,6 +282,9 @@ cargo test --test anvil_fork -- --ignored --nocapture    # needs anvil, forge an
 - `src/refusal.rs`, `src/machine.rs`, `src/config.rs`, `src/store.rs`, `src/signer.rs`: error
   decoding against `cast sig` selectors, the retry rules route by route, the environment
   overrides, a restart of the store, a Foundry keystore.
+- `src/wake.rs`, `src/stats.rs`, `tests/calls.rs`: the narrowing rule, the percentiles and cost
+  sums, and for each `via` kind the target, selector, decoded arguments and gas limit of the
+  transaction it becomes.
 - `tests/anvil_fork.rs` starts anvil on the fixture's fork block, runs `script/Deploy.s.sol` with
   the pool 8 bps off the makers' price, deploys the helper, deposits, replays Titan's state
   overrides, and runs the keeper:
@@ -226,6 +297,11 @@ cargo test --test anvil_fork -- --ignored --nocapture    # needs anvil, forge an
      mines them on anvil. One bundle per block, each for the next block, the same single
      transaction, no `revertingTxHashes`; the intent is `executed` in the block its last bundle
      targeted.
+  4. A `wake` and a `wakeTradeBack` intent through the same route, with the default seven venues.
+     On this fork the makers' quotes are fresh without the sales, so this tests the call path and
+     not the effect: the right function and gas limit, the helper's `Woken` mask in the record,
+     the keeper's WETH down by the amount times the sales that filled, the gas and price of the
+     receipt in the record, and `/stats` over the whole run.
 
   The fork endpoint is `MAINNET_RPC_URL`, or the public default of `foundry.toml`, which
   rate-limits; what anvil fetched is cached under `~/.foundry/cache` when it stops, so a second
@@ -236,19 +312,25 @@ cargo test --test anvil_fork -- --ignored --nocapture    # needs anvil, forge an
 The keeper has never sent a transaction to mainnet. Before it does:
 
 - A vault and its helper deployed on mainnet, their addresses in the configuration, and the
-  keeper's address funded with ETH for gas.
+  keeper's address funded with ETH for gas. For wakes and trade backs it also has to hold the
+  tokens it sells and have approved the helper for them; the keeper does neither by itself.
+- `wake_min_amount_out` set from the market. The default is a placeholder.
 - The Titan route was exercised against a stand-in. The request has the shape `script/live_probe.py`
   used live (`txs`, `blockNumber`), but this code has not talked to Titan's RPC.
-- `gas_limit` and the fees are fixed in the configuration. On the fork test a plain rebalance
-  used 645,618 gas and a trade back with a rebalance 1,025,284, with five venues behind the
-  reference; the limit has to cover the reference's reads, twice with the helper, and the fee has
-  to win a place in the builder's block.
+- The gas limits and the fees are fixed in the configuration, per kind of call. On the fork test a
+  plain rebalance used 645,618 gas and a trade back with a rebalance 1,025,284, with five venues
+  behind the reference. A limit has to cover the sales and the reference's reads, twice with a
+  trade back, and the fee has to win a place in the builder's block.
+- The wake has run on a fork where the quotes were fresh anyway. That the keeper's own wake
+  transaction brings the makers' quotes into a Titan block is measured for the probe contract, not
+  for this code.
 - Only Titan's blocks can include the bundle. Other builders need their own endpoints and their
   own check of how they treat a reverting bundle.
 - A bundle that was not included gives no reason. `waitingOn` comes from a simulation on mined
   state, which is not the state the builder had.
-- The keeper's balances for helper trades are not checked or reported, and what a trade cost is
-  only in the helper's `TradedBack` event.
+- The keeper's balances for helper trades and sales are not checked or reported. `/stats` counts
+  gas; what a trade back or the sales moved is in the helper's `TradedBack` event and the token
+  transfers.
 - No authentication, rate limit or cancellation on the API. A curator cancels on chain, with
   `invalidateNonce`, and the keeper then marks the intent refused.
 - One vault per process, one key, one node. If the node lags or lies, so does the keeper.

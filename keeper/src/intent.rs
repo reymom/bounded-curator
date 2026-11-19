@@ -9,7 +9,10 @@ use alloy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::abi::{RebalanceIntent, DOMAIN_NAME, DOMAIN_VERSION};
+use crate::{
+    abi::{RebalanceIntent, DOMAIN_NAME, DOMAIN_VERSION},
+    wake::WakeRequest,
+};
 
 /// The vault's `RebalanceIntent`, in JSON. Field names are the Solidity ones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +120,37 @@ pub enum Via {
         #[serde(default)]
         max_amount1_in: Option<U256>,
     },
+    /// `helper.wakeAndRebalance`: sell a little to each maker first, so the transaction is their
+    /// taker and a builder places their quotes before it, then rebalance. The keeper pays for the
+    /// sales. Every field narrows the keeper's configured wake and is optional.
+    #[serde(rename_all = "camelCase")]
+    Wake {
+        /// Some of the keeper's venues, in the order to sell to them. All of them when absent.
+        #[serde(default)]
+        venues: Option<Vec<Address>>,
+        /// What each maker is sold. Never above the keeper's amount.
+        #[serde(default)]
+        amount: Option<U256>,
+        /// The least accepted from each maker. Never below the keeper's price for the amount.
+        #[serde(default)]
+        min_amount_out: Option<U256>,
+    },
+    /// `helper.wakeTradeBackAndRebalance`: the sales, then the trade back, then the rebalance.
+    #[serde(rename_all = "camelCase")]
+    WakeTradeBack {
+        #[serde(default)]
+        venues: Option<Vec<Address>>,
+        #[serde(default)]
+        amount: Option<U256>,
+        #[serde(default)]
+        min_amount_out: Option<U256>,
+        #[serde(default)]
+        target_deviation_bps: u16,
+        #[serde(default)]
+        max_amount0_in: Option<U256>,
+        #[serde(default)]
+        max_amount1_in: Option<U256>,
+    },
 }
 
 impl Via {
@@ -129,6 +163,48 @@ impl Via {
         match self {
             Via::Rebalance => "rebalance",
             Via::TradeBack { .. } => "tradeBack",
+            Via::Wake { .. } => "wake",
+            Via::WakeTradeBack { .. } => "wakeTradeBack",
+        }
+    }
+
+    /// What the request asks of the wake, when the call has one.
+    pub fn wake(&self) -> Option<WakeRequest<'_>> {
+        match self {
+            Via::Wake {
+                venues,
+                amount,
+                min_amount_out,
+            }
+            | Via::WakeTradeBack {
+                venues,
+                amount,
+                min_amount_out,
+                ..
+            } => Some(WakeRequest {
+                venues: venues.as_deref(),
+                amount: *amount,
+                min_amount_out: *min_amount_out,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The trade back's target and the most the request lets the keeper pay, when the call has one.
+    pub fn trade_back(&self) -> Option<(u16, Option<U256>, Option<U256>)> {
+        match self {
+            Via::TradeBack {
+                target_deviation_bps,
+                max_amount0_in,
+                max_amount1_in,
+            }
+            | Via::WakeTradeBack {
+                target_deviation_bps,
+                max_amount0_in,
+                max_amount1_in,
+                ..
+            } => Some((*target_deviation_bps, *max_amount0_in, *max_amount1_in)),
+            _ => None,
         }
     }
 }
@@ -157,6 +233,15 @@ pub enum Status {
         block: u64,
         /// False when somebody else's transaction executed it.
         by_keeper: bool,
+        /// Gas the executing transaction used.
+        #[serde(default)]
+        gas_used: Option<u64>,
+        /// What it paid per gas, in wei.
+        #[serde(default)]
+        effective_gas_price: Option<u64>,
+        /// The helper's `Woken` mask: bit i is set when the sale to the i-th venue filled.
+        #[serde(default)]
+        woken_mask: Option<u64>,
     },
     /// Refused for a reason waiting cannot change.
     Refused { reason: String },
@@ -201,6 +286,12 @@ pub struct Record {
     pub last_target_block: Option<u64>,
     /// Why it has not executed yet, as far as the keeper can tell.
     pub waiting_on: Option<String>,
+    /// Gas used by the keeper's mined transactions for it, the executing one and any before it.
+    #[serde(default)]
+    pub gas_used: u64,
+    /// What those paid, in wei.
+    #[serde(default, with = "decimal")]
+    pub gas_cost_wei: u128,
     /// Hashes of the distinct transactions signed for it. The same transaction is offered to
     /// several blocks, so there are fewer of these than attempts.
     pub tx_hashes: Vec<B256>,
@@ -220,7 +311,24 @@ impl Record {
             attempts: 0,
             last_target_block: None,
             waiting_on: None,
+            gas_used: 0,
+            gas_cost_wei: 0,
             tx_hashes: Vec::new(),
         }
+    }
+}
+
+/// A `u128` as a decimal string: wei amounts are past what a JSON number holds exactly.
+mod decimal {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u128, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
