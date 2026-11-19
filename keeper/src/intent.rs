@@ -95,20 +95,42 @@ pub fn recover(digest: B256, signature: &[u8]) -> Option<Address> {
     signature.recover_address_from_prehash(&digest).ok()
 }
 
-/// Trade the pool back towards the reference before rebalancing, through `RebalanceHelper`.
-/// The keeper pays for the trade from its own balances and keeps what it buys.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HelperOptions {
-    /// How far from the reference the trade may stop. Zero trades to the reference itself.
-    #[serde(default)]
-    pub target_deviation_bps: u16,
-    /// Most currency0 the keeper pays. Never above the keeper's configured cap; the cap when absent.
-    #[serde(default)]
-    pub max_amount0_in: Option<U256>,
-    /// The same for currency1.
-    #[serde(default)]
-    pub max_amount1_in: Option<U256>,
+/// The transaction that carries an intent to the vault. One variant per way of submitting; the
+/// call itself is built in [`crate::chain::Chain::call_data`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Via {
+    /// `vault.rebalance(intent, signature)`.
+    #[default]
+    Rebalance,
+    /// `helper.tradeBackAndRebalance`: trade the pool back towards the reference, then rebalance.
+    /// The keeper pays for the trade from its own balances and keeps what it buys.
+    #[serde(rename_all = "camelCase")]
+    TradeBack {
+        /// How far from the reference the trade may stop. Zero trades to the reference itself.
+        #[serde(default)]
+        target_deviation_bps: u16,
+        /// Most currency0 the keeper pays. Never above the keeper's configured cap; the cap when absent.
+        #[serde(default)]
+        max_amount0_in: Option<U256>,
+        /// The same for currency1.
+        #[serde(default)]
+        max_amount1_in: Option<U256>,
+    },
+}
+
+impl Via {
+    /// True when the call goes through `RebalanceHelper`.
+    pub fn uses_helper(&self) -> bool {
+        !matches!(self, Via::Rebalance)
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Via::Rebalance => "rebalance",
+            Via::TradeBack { .. } => "tradeBack",
+        }
+    }
 }
 
 /// The body of `POST /intents`.
@@ -118,8 +140,9 @@ pub struct Submission {
     pub vault: Address,
     pub intent: Intent,
     pub signature: Bytes,
+    /// How to submit it. A plain `rebalance` when absent.
     #[serde(default)]
-    pub helper: Option<HelperOptions>,
+    pub via: Via,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,7 +188,8 @@ pub struct Record {
     pub vault: Address,
     pub intent: Intent,
     pub signature: Bytes,
-    pub helper: Option<HelperOptions>,
+    #[serde(default)]
+    pub via: Via,
     /// Unix seconds.
     pub received_at: u64,
     /// The chain's head when it was accepted.
@@ -189,7 +213,7 @@ impl Record {
             vault: submission.vault,
             intent: submission.intent,
             signature: submission.signature,
-            helper: submission.helper,
+            via: submission.via,
             received_at,
             received_block,
             status: Status::Pending,

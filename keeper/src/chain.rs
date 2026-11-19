@@ -17,7 +17,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use crate::{
     abi::{ICuratedVaultHook, IRebalanceHelper, RebalanceIntent, IERC1271},
     config::{Config, LOCAL_CHAIN_ID},
-    intent::{HelperOptions, Record},
+    intent::{Record, Via},
     machine::{Call, Simulation},
     refusal::{Refusal, Revert},
 };
@@ -212,34 +212,33 @@ impl Chain {
         })
     }
 
-    /// The calldata and target of the transaction that carries `record`'s intent.
+    /// The calldata and target of the transaction that carries `record`'s intent. A new way of
+    /// submitting is a variant of [`Via`] and an arm here.
     pub fn call_data(&self, record: &Record, call: Call) -> Result<(Address, Bytes)> {
         let intent = record.intent.to_sol()?;
         let signature = record.signature.clone();
-        Ok(match call {
-            Call::Rebalance => (
-                self.vault,
-                ICuratedVaultHook::rebalanceCall { intent, signature }
-                    .abi_encode()
-                    .into(),
-            ),
-            Call::TryRebalance => (
-                self.vault,
-                ICuratedVaultHook::tryRebalanceCall { intent, signature }
-                    .abi_encode()
-                    .into(),
-            ),
-            Call::Helper => {
+        let vault_call = |data: Vec<u8>| (self.vault, Bytes::from(data));
+        Ok(match (call, &record.via) {
+            (Call::TryRebalance, _) => {
+                vault_call(ICuratedVaultHook::tryRebalanceCall { intent, signature }.abi_encode())
+            }
+            (Call::Own, Via::Rebalance) => {
+                vault_call(ICuratedVaultHook::rebalanceCall { intent, signature }.abi_encode())
+            }
+            (
+                Call::Own,
+                Via::TradeBack {
+                    target_deviation_bps,
+                    max_amount0_in,
+                    max_amount1_in,
+                },
+            ) => {
                 let helper = self.helper.context("no helper is configured")?;
-                let options = record
-                    .helper
-                    .as_ref()
-                    .context("the intent did not ask for the helper")?;
-                let (max0, max1) = self.helper_amounts(options);
+                let (max0, max1) = self.trade_amounts(*max_amount0_in, *max_amount1_in);
                 let call = IRebalanceHelper::tradeBackAndRebalanceCall {
                     intent,
                     signature,
-                    targetDeviationBps: U256::from(options.target_deviation_bps),
+                    targetDeviationBps: U256::from(*target_deviation_bps),
                     maxAmount0In: max0,
                     maxAmount1In: max1,
                 };
@@ -250,16 +249,10 @@ impl Chain {
 
     /// What the keeper is willing to pay in a helper trade: the intent's amounts, never above the
     /// configured caps.
-    pub fn helper_amounts(&self, options: &HelperOptions) -> (U256, U256) {
+    pub fn trade_amounts(&self, max0: Option<U256>, max1: Option<U256>) -> (U256, U256) {
         (
-            options
-                .max_amount0_in
-                .unwrap_or(self.helper_cap0)
-                .min(self.helper_cap0),
-            options
-                .max_amount1_in
-                .unwrap_or(self.helper_cap1)
-                .min(self.helper_cap1),
+            max0.unwrap_or(self.helper_cap0).min(self.helper_cap0),
+            max1.unwrap_or(self.helper_cap1).min(self.helper_cap1),
         )
     }
 

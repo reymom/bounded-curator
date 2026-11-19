@@ -69,12 +69,12 @@ signature and the vault's address:
     "deadline": 1794877859, "nonce": "0"
   },
   "signature": "0x…65 bytes",
-  "helper": { "targetDeviationBps": 0, "maxAmount1In": "50000000000000000000" }
+  "via": { "kind": "tradeBack", "targetDeviationBps": 0, "maxAmount1In": "50000000000000000000" }
 }
 ```
 
 `boundMode` is 0 for `Centre` and 1 for `Inside`. 256-bit numbers are decimal or `0x` strings.
-`helper` is optional, see below.
+`via` says which call carries the intent; without it, a plain `rebalance`. See below.
 
 The intent is accepted (201, with its record) when all of these hold, and refused (400, with
 `{"error": …}`) otherwise:
@@ -102,7 +102,7 @@ held (200).
   "waitingOn": null,
   "txHashes": [],
   "receivedAt": 1795094182, "receivedBlock": 26431103,
-  "vault": "0x…", "intent": { … }, "signature": "0x…", "helper": null
+  "vault": "0x…", "intent": { … }, "signature": "0x…", "via": { "kind": "rebalance" }
 }
 ```
 
@@ -170,11 +170,25 @@ simulation on the pending block executes. The configuration refuses this route o
 31337, and so does the sending function itself. Anvil has no bundles; this route exists for the
 integration test.
 
-## The helper's trade back
+## How an intent is sent: `via`
+
+Each intent carries the call that takes it to the vault:
+
+| `via.kind` | Transaction |
+|---|---|
+| `rebalance` (default) | `vault.rebalance(intent, signature)` |
+| `tradeBack` | `helper.tradeBackAndRebalance(intent, signature, targetDeviationBps, maxAmount0In, maxAmount1In)` |
+
+The kinds are the variants of `Via` in `src/intent.rs`, and `Chain::call_data` in `src/chain.rs`
+builds the call for each. Another helper function is one more variant and one more arm there; the
+retry rules, the routes and the store do not look inside. A kind this build does not know is
+refused at the door.
+
+### The trade back
 
 The vault refuses a rebalance while its pool's price is further from the reference than the
 deployment allows (5 bps in the repo's deployment), and a pool rests a few basis points off more
-often than not. An intent handed in with a `helper` object is sent as
+often than not. An intent handed in with `tradeBack` is sent as
 `RebalanceHelper.tradeBackAndRebalance` instead: one transaction that trades the pool to within
 `targetDeviationBps` of the reference and rebalances. When the pool is already that close the
 helper trades nothing.
@@ -184,7 +198,7 @@ The keeper pays for that trade from its own balance and keeps what it buys, so:
 - the keeper's address must hold the tokens and have approved the helper for them;
 - `helper_max_amount0_in` and `helper_max_amount1_in` cap what one trade may take. The request's
   `maxAmount0In` and `maxAmount1In` can lower them and cannot raise them. With both caps at zero
-  the keeper refuses helper intents.
+  the keeper refuses `tradeBack` intents.
 
 ## Tests
 
@@ -204,7 +218,7 @@ cargo test --test anvil_fork -- --ignored --nocapture    # needs anvil, forge an
   the pool 8 bps off the makers' price, deploys the helper, deposits, replays Titan's state
   overrides, and runs the keeper:
   1. `direct` route. A plain intent waits on `NoReference` while the chain's clock is before the
-     makers' block, then on `PoolOffReference`. A second intent with the helper executes in one
+     makers' block, then on `PoolOffReference`. A second intent sent `via` `tradeBack` executes in one
      transaction. The first is then refused for its spent nonce.
   2. The keeper is stopped with an intent pending and started again on the same file; the intent
      executes.

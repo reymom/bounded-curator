@@ -164,12 +164,8 @@ impl Keeper {
         }
 
         // 4. Simulate, decide, send.
-        let uses_helper = record.helper.is_some();
-        let simulated = if uses_helper {
-            Call::Helper
-        } else {
-            Call::Rebalance
-        };
+        let uses_helper = record.via.uses_helper();
+        let simulated = Call::Own;
         let (to, data) = self.chain.call_data(&record, simulated)?;
         // Off the Titan route one transaction is out at a time, and nothing is simulated on top of it.
         let in_flight = route != Route::Titan

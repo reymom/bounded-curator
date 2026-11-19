@@ -23,12 +23,11 @@ pub enum Route {
 /// The function a submitted transaction calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
-    /// `vault.rebalance`: reverts when refused.
-    Rebalance,
     /// `vault.tryRebalance`: records a refusal found after the reference was read.
     TryRebalance,
-    /// `helper.tradeBackAndRebalance`: reverts when the vault refuses.
-    Helper,
+    /// The call the intent's `via` names (a plain `rebalance`, a helper call): reverts when the
+    /// vault refuses.
+    Own,
 }
 
 /// An `eth_call` of the intent's `rebalance` (or of the helper call) from the keeper's address.
@@ -72,7 +71,7 @@ pub fn precheck(
 pub struct View {
     pub route: Route,
     pub intent_nonce: U256,
-    /// The intent asked for the helper's trade back.
+    /// The intent goes through the helper, which has no non-reverting variant.
     pub uses_helper: bool,
     pub simulation: Simulation,
     /// The next block's base fee is above the configured max fee.
@@ -117,11 +116,7 @@ pub fn decide(view: &View) -> Step {
     if view.fee_too_low {
         return Step::Wait("the base fee is above the configured max fee".into());
     }
-    let call = if view.uses_helper {
-        Call::Helper
-    } else {
-        Call::Rebalance
-    };
+    let call = Call::Own;
     match (view.route, &view.simulation) {
         // A bundle is free when it fails, and the builder's state is not the mined one: the
         // makers' quotes for the next block are not in it. Whatever the simulation says, offer.
@@ -140,7 +135,7 @@ pub fn decide(view: &View) -> Step {
         (Route::Public, Simulation::Reverts(revert)) if view.uses_helper => {
             Step::Wait(revert.to_string())
         }
-        (Route::Public, Simulation::Executes) if view.uses_helper => Step::Submit(Call::Helper),
+        (Route::Public, Simulation::Executes) if view.uses_helper => Step::Submit(Call::Own),
         // `tryRebalance` reverts for what the vault finds before reading the reference.
         (Route::Public, Simulation::Reverts(revert)) if !matches!(revert, Revert::Refused(reason) if reason.read_the_reference()) => {
             Step::Wait(revert.to_string())
@@ -264,12 +259,12 @@ mod tests {
         ] {
             assert_eq!(
                 decide(&view(Route::Titan, simulation)),
-                Step::Submit(Call::Rebalance)
+                Step::Submit(Call::Own)
             );
         }
         let mut with_helper = view(Route::Titan, Simulation::Reverts(Revert::HelperNoReference));
         with_helper.uses_helper = true;
-        assert_eq!(decide(&with_helper), Step::Submit(Call::Helper));
+        assert_eq!(decide(&with_helper), Step::Submit(Call::Own));
     }
 
     #[test]
@@ -285,7 +280,7 @@ mod tests {
     fn direct_sends_only_what_executes() {
         assert_eq!(
             decide(&view(Route::Direct, Simulation::Executes)),
-            Step::Submit(Call::Rebalance)
+            Step::Submit(Call::Own)
         );
         assert_eq!(
             decide(&view(Route::Direct, refused(Refusal::NoReference))),
@@ -337,7 +332,7 @@ mod tests {
 
         let mut helper = view(Route::Public, Simulation::Executes);
         helper.uses_helper = true;
-        assert_eq!(decide(&helper), Step::Submit(Call::Helper));
+        assert_eq!(decide(&helper), Step::Submit(Call::Own));
         helper.simulation = refused(Refusal::NoReference);
         assert!(matches!(decide(&helper), Step::Wait(_)));
     }
@@ -354,8 +349,7 @@ mod tests {
                 precheck(nonce, deadline, nonce, 100 + 12 * block),
                 Precheck::Proceed
             );
-            if decide(&view(Route::Titan, refused(Refusal::NoReference)))
-                == Step::Submit(Call::Rebalance)
+            if decide(&view(Route::Titan, refused(Refusal::NoReference))) == Step::Submit(Call::Own)
             {
                 offered += 1;
             }

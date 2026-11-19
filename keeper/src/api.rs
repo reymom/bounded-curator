@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::{
     chain::Chain,
     config::Config,
-    intent::{recover, Record, Submission},
+    intent::{recover, Record, Submission, Via},
     keeper::{now, Health},
     store::Store,
 };
@@ -120,7 +120,7 @@ async fn submit(
         Some(held) => Ok((StatusCode::OK, Json(held)).into_response()),
         None => {
             tracing::info!(intent = %record.hash, nonce = %record.intent.nonce, deadline = record.intent.deadline,
-                helper = record.helper.is_some(), "accepted");
+                via = record.via.name(), "accepted");
             Ok((StatusCode::CREATED, Json(record)).into_response())
         }
     }
@@ -145,11 +145,16 @@ async fn accept(state: &AppState, submission: Submission) -> Result<Record, ApiE
     if let Some(held) = state.store.get(&hash) {
         return Ok(held);
     }
-    if let Some(options) = &submission.helper {
-        if !chain.has_helper() {
-            return Err(rejected("this keeper has no helper configured"));
-        }
-        if chain.helper_amounts(options) == Default::default() {
+    if submission.via.uses_helper() && !chain.has_helper() {
+        return Err(rejected("this keeper has no helper configured"));
+    }
+    if let Via::TradeBack {
+        max_amount0_in,
+        max_amount1_in,
+        ..
+    } = &submission.via
+    {
+        if chain.trade_amounts(*max_amount0_in, *max_amount1_in) == Default::default() {
             return Err(rejected(
                 "the keeper's helper caps leave nothing to trade with",
             ));

@@ -162,7 +162,7 @@ mod tests {
                 nonce: U256::from(byte),
             },
             signature: Bytes::from(vec![byte; 65]),
-            helper: None,
+            via: Default::default(),
         };
         Record::new(B256::repeat_byte(byte), submission, 1, 2)
     }

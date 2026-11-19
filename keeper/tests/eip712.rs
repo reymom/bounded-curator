@@ -199,3 +199,40 @@ fn json_uses_the_solidity_field_names() {
     assert_eq!(back, intent);
     assert!(serde_json::from_str::<Intent>(&json.replace("\"nonce\"", "\"nonse\"")).is_err());
 }
+
+#[test]
+fn a_submission_names_how_it_is_sent() {
+    use keeper::intent::{Submission, Via};
+    let body = |via: &str| {
+        format!(
+            r#"{{"vault":"0xe5ABae01875D8Ad08336C09371E3A77d8D912800","signature":"0x00",{via}
+                "intent":{{"tickLower":1,"tickUpper":2,"boundMode":0,"maxDeviationBps":30,"swapZeroForOne":false,
+                           "swapAmountIn":"0","maxShortfallBps":0,"deadline":5,"nonce":"0"}}}}"#
+        )
+    };
+    let plain: Submission = serde_json::from_str(&body("")).unwrap();
+    assert_eq!(plain.via, Via::Rebalance);
+    let plain: Submission = serde_json::from_str(&body(r#""via":{"kind":"rebalance"},"#)).unwrap();
+    assert_eq!(plain.via, Via::Rebalance);
+
+    let traded: Submission = serde_json::from_str(&body(
+        r#""via":{"kind":"tradeBack","targetDeviationBps":2,"maxAmount1In":"7"},"#,
+    ))
+    .unwrap();
+    let expected = Via::TradeBack {
+        target_deviation_bps: 2,
+        max_amount0_in: None,
+        max_amount1_in: Some(U256::from(7)),
+    };
+    assert_eq!(traded.via, expected);
+    assert!(traded.via.uses_helper());
+    let back: Via = serde_json::from_str(&serde_json::to_string(&traded.via).unwrap()).unwrap();
+    assert_eq!(back, expected);
+
+    // A way of sending this build does not know is refused, not sent as something else.
+    assert!(serde_json::from_str::<Submission>(&body(r#""via":{"kind":"wake"},"#)).is_err());
+    assert!(serde_json::from_str::<Submission>(&body(
+        r#""via":{"kind":"tradeBack","maxAmountIn":"7"},"#
+    ))
+    .is_err());
+}
