@@ -239,8 +239,10 @@ The keeper has never sent a transaction to mainnet. Before it does:
   keeper's address funded with ETH for gas.
 - The Titan route was exercised against a stand-in. The request has the shape `script/live_probe.py`
   used live (`txs`, `blockNumber`), but this code has not talked to Titan's RPC.
-- `gas_limit` and the fees are fixed in the configuration. The limit has to cover the reference's
-  reads, twice with the helper; the fee has to win a place in the builder's block.
+- `gas_limit` and the fees are fixed in the configuration. On the fork test a plain rebalance
+  used 645,618 gas and a trade back with a rebalance 1,025,284, with five venues behind the
+  reference; the limit has to cover the reference's reads, twice with the helper, and the fee has
+  to win a place in the builder's block.
 - Only Titan's blocks can include the bundle. Other builders need their own endpoints and their
   own check of how they treat a reverting bundle.
 - A bundle that was not included gives no reason. `waitingOn` comes from a simulation on mined
