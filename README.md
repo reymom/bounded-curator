@@ -188,6 +188,22 @@ reference does not follow, the intents refused and the pool traded back; and the
 2026 in which the makers stopped quoting, on mined state. Nothing is broadcast. What it needs and
 the cache it fills are in `script/demo/README.md`.
 
+## Keeper
+
+`keeper/` is a Rust service that holds a curator's signed intents and submits each one, block after
+block, until it executes: the curator signs once and the waiting for a block with a reference is the
+keeper's. It takes intents over HTTP, checks the EIP-712 signature against the vault's curator, and
+sends one single-transaction bundle per block to Titan's builder, which leaves a transaction that
+would revert out of the block, so a refused attempt costs nothing. It decodes the vault's refusals
+to tell an intent that can still execute from one that cannot, and can submit through
+`RebalanceHelper` when an intent asks for the pool to be traded back first. It has run against a
+vault deployed by `script/Deploy.s.sol` on a local fork and has not sent a transaction to mainnet.
+See `keeper/README.md`.
+
+```
+cd keeper && cargo test
+```
+
 ## Run
 
 ```

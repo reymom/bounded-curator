@@ -1,0 +1,40 @@
+# Copy to keeper.toml (ignored by git) and fill in. Every key can also be set in the environment
+# as KEEPER_<KEY>, e.g. KEEPER_RPC_URL, which wins over this file.
+
+# The node the keeper reads from. The `public` route also sends through it.
+rpc_url = "https://ethereum-rpc.publicnode.com"
+# Must be the node's chain id; the keeper refuses to start otherwise.
+chain_id = 1
+# The CuratedVaultHook whose curator's intents this keeper holds.
+vault = "0x0000000000000000000000000000000000000000"
+# Its RebalanceHelper. Leave out to refuse intents that ask for the trade back.
+# helper = "0x0000000000000000000000000000000000000000"
+
+# titan (default): one-transaction bundles to Titan's builder; a refused attempt costs nothing.
+# public: tryRebalance through the public mempool; a refused attempt is mined and pays gas.
+# direct: eth_sendRawTransaction of what a simulation executes; chain id 31337 only.
+route = "titan"
+titan_url = "https://rpc.titanbuilder.xyz"
+
+# The keeper's key: a Foundry keystore and the file with its password.
+keystore = "~/.foundry/keystores/uhi11-hookathon"
+password_file = "~/.config/uhi11-hookathon/keystore.pass"
+
+# Fees per gas, in gwei. Nothing is sent while the base fee is above max_fee_gwei.
+priority_fee_gwei = 0.3
+max_fee_gwei = 1.0
+# Fixed, because a rebalance cannot be estimated on a state without a reference.
+gas_limit = 3000000
+
+# How often to look for a new block, in milliseconds.
+poll_interval_ms = 2000
+# Where intents are kept (JSON lines).
+store = "keeper-intents.jsonl"
+listen = "127.0.0.1:8787"
+
+# public route: blocks between two attempts of one intent.
+public_retry_blocks = 5
+# Most of each currency the keeper pays in one helper trade, in the token's smallest unit.
+# Zero (the default) for both means no helper trades.
+helper_max_amount0_in = "0"
+helper_max_amount1_in = "0"

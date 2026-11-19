@@ -14,7 +14,7 @@ use crate::{
     chain::{Chain, Head, Landed},
     config::Config,
     intent::{Record, Status},
-    machine::{decide, precheck, waiting_note, Call, Precheck, Route, Step, View},
+    machine::{decide, precheck, waiting_note, Call, Precheck, Route, Simulation, Step, View},
     store::Store,
 };
 
@@ -171,10 +171,15 @@ impl Keeper {
             Call::Rebalance
         };
         let (to, data) = self.chain.call_data(&record, simulated)?;
-        // A local anvil mines on demand: the block a transaction would land in is the pending one.
-        let simulation = self.chain.simulate(to, data, route == Route::Direct).await;
+        // Off the Titan route one transaction is out at a time, and nothing is simulated on top of it.
         let in_flight = route != Route::Titan
             && self.chain.keeper_nonce(true).await? > self.chain.keeper_nonce(false).await?;
+        let simulation = if in_flight {
+            Simulation::Unavailable("a transaction of the keeper is still unmined".into())
+        } else {
+            // A local anvil mines on demand: the block a transaction would land in is the pending one.
+            self.chain.simulate(to, data, route == Route::Direct).await
+        };
         let view = View {
             route,
             intent_nonce: record.intent.nonce,

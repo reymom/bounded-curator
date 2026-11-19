@@ -97,6 +97,16 @@ pub enum Step {
 
 pub fn decide(view: &View) -> Step {
     if let Simulation::Reverts(revert) = &view.simulation {
+        // The pass read the vault's nonce before simulating and found it unspent, so a block
+        // arrived in between. Whether this intent executed in it or another one took its nonce is
+        // for the next pass to tell, from the receipts and the vault's logs.
+        if let Revert::InvalidNonce { expected } = revert {
+            if *expected > view.intent_nonce {
+                return Step::Wait(format!(
+                    "the vault's nonce moved to {expected} during this pass"
+                ));
+            }
+        }
         match revert.outlook(view.intent_nonce) {
             Outlook::Final => return Step::Refuse(revert.to_string()),
             Outlook::Expired => return Step::Expire,
@@ -194,9 +204,6 @@ mod tests {
         for route in [Route::Titan, Route::Public, Route::Direct] {
             for revert in [
                 Revert::InvalidSignature,
-                Revert::InvalidNonce {
-                    expected: U256::from(4),
-                },
                 Revert::Refused(Refusal::InvalidRange),
                 Revert::Refused(Refusal::RangeTooNarrow),
             ] {
@@ -208,6 +215,26 @@ mod tests {
                 Step::Expire
             );
         }
+    }
+
+    /// A simulation that finds the nonce spent does not settle the intent: it may be this very
+    /// intent that executed, in a block that arrived after the pass read the vault's nonce.
+    #[test]
+    fn a_nonce_spent_mid_pass_is_left_to_the_next_pass() {
+        for route in [Route::Titan, Route::Public, Route::Direct] {
+            let spent = Simulation::Reverts(Revert::InvalidNonce {
+                expected: U256::from(4),
+            });
+            assert!(
+                matches!(decide(&view(route, spent)), Step::Wait(_)),
+                "{route:?}"
+            );
+        }
+        // The next pass reads the nonce again, and the precheck stops there.
+        assert_eq!(
+            precheck(U256::from(3), 1_000, U256::from(4), 10),
+            Precheck::NonceSpent
+        );
     }
 
     #[test]
