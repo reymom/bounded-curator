@@ -45,3 +45,18 @@ comma-separated) have defaults in the script and environment overrides.
 
 On a plain fork the venues hold the previous block's state and refuse to quote, so a rebalance is
 refused with `NoReference` until their state is fresh; deposits, swaps and withdrawals work.
+
+## `curator.py`
+
+A reference curator for one vault. It keeps the range centred on the market: Binance's mid off-chain,
+held to the makers' reference by the vault on-chain. When the pool leaves the middle half of the range
+or the range's centre drifts more than 100 bps from the market, it signs (EIP-712, through `cast wallet
+sign`) a range around the market with the inventory swap that fits it, checks the signature against
+the vault's own `hashIntent` and curator, and hands it to the keeper. Every decision is logged with
+the numbers it was taken on.
+
+```
+python3 script/curator.py --vault <hook> --rpc-url <node> --once --dry-run      # decide, print
+python3 script/curator.py --vault <hook> --rpc-url <node> --keeper http://127.0.0.1:8787 --via wake
+python3 script/test_curator.py                                                  # the policy's tests
+```
