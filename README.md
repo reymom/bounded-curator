@@ -173,8 +173,31 @@ What was measured (`script/scans/`, nine venues, tolerance 50 bps, quorum 3):
 - After 20:24 UTC on 29 October no venue quotes in any sampled block from 20:34 on. The venues fail
   with the same stale-update errors as in an ordinary block without updates, so one block alone does
   not show makers leaving; the count over the hour does.
-- Not measured: which updates a builder would land ahead of the hook's own transaction. Mined
-  history holds the updates that landed for the transactions that were there.
+- Not measured here: which updates a builder would land ahead of the hook's own transaction. Mined
+  history holds the updates that landed for the transactions that were there. The next section
+  measures it live.
+
+## Live on mainnet
+
+Probes deployed from the project's wallet ask the nine venues for two-sided quotes inside real
+transactions (`script/live_probe.py`; every row in `script/live/probes.jsonl`).
+
+| Transaction | Sent | Reference formed |
+|---|---|---|
+| reads the venues | 20 (10 through Titan's RPC, 10 public) | 1 |
+| reads through LambdaClass's router (`quoteVenueV1`) | 12 | 0 |
+| a Titan bundle: a router quote, then the read | 5 | 0 |
+| the read as a Titan bundle offered every block, kept only if it forms | 80 blocks | 3, after 57, 22 and 1 blocks |
+| sells 0.00005 WETH to each venue, then reads (`src/probe/WakeProbe.sol`) | 4 included | 3: every Titan-built block, 7 venues fresh; none in the one Quasar built |
+
+A maker can have its quote land in every block, or only when a taker in the block trades against
+its pool, and then the latest quote is placed just before that taker (Titan's maker documentation).
+A transaction that only reads is no taker. One that sells a little to each maker first is, and the
+makers' prices are there for the rest of it. `RebalanceHelper.wakeAndRebalance` does that ahead of a
+rebalance: the sales are the keeper's, at the makers' own prices (the 23 probe sales sold 0.00115 WETH
+for 2.076 USDC, 1,805.5 per WETH, against reference mids of 1,805.1 to 1,806.4), and a sale that fails
+or delivers short is skipped and undone. So far it holds in Titan's blocks only, about half of all
+blocks on 19 November (relayscan.io), and on a small sample.
 
 ## Demo
 
