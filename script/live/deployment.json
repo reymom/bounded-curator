@@ -12,5 +12,6 @@
     "Fermi",
     "Tempest"
   ],
-  "RouterProbe": "0xfCa2A1296fFa2Fb5A2BD26C50985dCB080E9e039"
+  "RouterProbe": "0xfCa2A1296fFa2Fb5A2BD26C50985dCB080E9e039",
+  "WakeProbe": "0x8062DbcCe7F788FEEEa4431ef9f529Ae26D9d0bB"
 }

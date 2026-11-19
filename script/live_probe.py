@@ -52,6 +52,7 @@ VENUES = {
 }
 PROBED = "Probed(uint256,uint256,bool,uint256,uint256,uint256)"
 ROUTER_PROBED = "RouterProbed(uint256,uint256,uint256)"
+WAKE_PROBED = "WakeProbed(uint256,uint256,uint256,bool,uint256,uint256)"
 
 
 def sh(args):
@@ -234,9 +235,62 @@ def wait(args):
     print(f"successes {successes}; blocks waited since the last success: {waited}")
 
 
+def deploy_wake(_):
+    d = json.loads(DEPLOYMENT.read_text())
+    d["WakeProbe"] = create("src/probe/WakeProbe.sol:WakeProbe", d["PropAmmReference"])
+    DEPLOYMENT.write_text(json.dumps(d, indent=2))
+    print(json.dumps(d, indent=2))
+
+
+def fund_wake(args):
+    """Wraps `--wei` of ETH and sends the WETH to the WakeProbe."""
+    d = json.loads(DEPLOYMENT.read_text())
+    common = ["--rpc-url", PUBLIC_RPC, *ACCOUNT]
+    sh(["cast", "send", WETH, "deposit()", "--value", args.wei, *common])
+    sh(["cast", "send", WETH, "transfer(address,uint256)", d["WakeProbe"], args.wei, *common])
+    print(sh(["cast", "call", WETH, "balanceOf(address)(uint256)", d["WakeProbe"], "--rpc-url", PUBLIC_RPC]))
+
+
+def run_wake(args):
+    """Each probe sells `--dust` WETH to every venue (a taker trade), then reads the venues and the reference."""
+    d = json.loads(DEPLOYMENT.read_text())
+    topic = sh(["cast", "keccak", WAKE_PROBED])
+    names = d["venues"]
+    for k in range(args.n):
+        route = "titan" if k % 2 == 0 or args.titan_only else "public"
+        raw = sh(["cast", "mktx", d["WakeProbe"], "probe(uint256)", args.dust, "--rpc-url", PUBLIC_RPC, *ACCOUNT,
+                  "--gas-limit", "5000000", "--priority-gas-price", args.tip, "--gas-price", "1gwei"])
+        tx = sh(["cast", "keccak", raw])
+        try:
+            rpc(TITAN_RPC if route == "titan" else PUBLIC_RPC, "eth_sendRawTransaction", [raw])
+        except RuntimeError as e:
+            print(f"wake probe {k} ({route}) not sent: {e}", file=sys.stderr)
+            continue
+        r = receipt(tx)
+        row = {"k": k, "route": route, "probe": "wake", "tx": tx, "status": None, "dust_wei": int(args.dust)}
+        if r:
+            blk = rpc(PUBLIC_RPC, "eth_getBlockByNumber", [r["blockNumber"], False])
+            row.update(status=int(r["status"], 16), block=int(r["blockNumber"], 16),
+                       tx_index=int(r["transactionIndex"], 16), gas_used=int(r["gasUsed"], 16),
+                       builder_extra=bytes.fromhex(blk["extraData"][2:]).decode("utf-8", "replace"),
+                       fee_recipient=blk["miner"])
+            for lg in r["logs"]:
+                if lg["topics"][0] == topic:
+                    w = [int(lg["data"][2 + 64 * i: 2 + 64 * (i + 1)], 16) for i in range(5)]
+                    row.update(traded=[names[i] for i in range(len(names)) if w[0] >> i & 1],
+                               fresh=[names[i] for i in range(len(names)) if w[1] >> i & 1],
+                               formed=bool(w[2]), mid=w[3] / 1e18 * 1e12, venues_used=w[4])
+        else:
+            row["status"] = "not mined within 180 s"
+        with open(PROBES, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(json.dumps(row), flush=True)
+        time.sleep(args.gap)
+
+
 def summary(_):
     rows = [json.loads(l) for l in open(PROBES)]
-    for probe, route in [(p, r) for p in ("direct", "router") for r in ("titan", "public")] + [("bundle", "titan-bundle")]:
+    for probe, route in [(p, r) for p in ("direct", "router") for r in ("titan", "public")] + [("bundle", "titan-bundle")] + [("wake", r) for r in ("titan", "public")]:
         rs = [r for r in rows if r["route"] == route and r.get("probe", "direct") == probe and r.get("status") == 1]
         if not rs:
             continue
@@ -267,6 +321,17 @@ if __name__ == "__main__":
     b.add_argument("--max-blocks", type=int, default=60)
     b.add_argument("--tip", default="0.3gwei")
     b.set_defaults(f=bundle)
+    sub.add_parser("deploy-wake").set_defaults(f=deploy_wake)
+    fw = sub.add_parser("fund-wake")
+    fw.add_argument("--wei", required=True)
+    fw.set_defaults(f=fund_wake)
+    rw = sub.add_parser("run-wake")
+    rw.add_argument("--n", type=int, default=6)
+    rw.add_argument("--dust", default=str(10**14), help="wei of WETH sold to each venue")
+    rw.add_argument("--tip", default="0.1gwei")
+    rw.add_argument("--gap", type=int, default=24)
+    rw.add_argument("--titan-only", action="store_true")
+    rw.set_defaults(f=run_wake)
     w = sub.add_parser("wait")
     w.add_argument("--n", type=int, default=3, help="stop after this many readings land")
     w.add_argument("--max-blocks", type=int, default=150)
