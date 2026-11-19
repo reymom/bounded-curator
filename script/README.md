@@ -60,3 +60,10 @@ python3 script/curator.py --vault <hook> --rpc-url <node> --once --dry-run      
 python3 script/curator.py --vault <hook> --rpc-url <node> --keeper http://127.0.0.1:8787 --via wake
 python3 script/test_curator.py                                                  # the policy's tests
 ```
+
+## `live_vault.py`
+
+The live vault: `deploy` (the hook, its pool and the helper, reusing the reference the live probes
+measured, with a share cap worth about 300 USD by default), `deposit --usdc <amount>` (wraps the WETH the
+range needs), `status`, `withdraw`. Signs with the project keystore; `LIVE_RPC`, `LIVE_UNLOCKED` and
+`LIVE_DIR` rehearse it on an anvil fork.
