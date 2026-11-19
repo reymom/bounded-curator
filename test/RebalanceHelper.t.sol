@@ -11,6 +11,7 @@ import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
 import {RebalanceHelper} from "../src/periphery/RebalanceHelper.sol";
+import {MockVenue} from "./mocks/MockVenue.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 
 /// @notice The helper that trades the pool back towards the reference and submits an intent in one
@@ -22,6 +23,7 @@ contract RebalanceHelperTest is VaultSetup {
     event TradedBack(
         address indexed keeper, bool zeroForOne, uint256 amountIn, uint256 amountOut, uint160 sqrtPriceX96
     );
+    event Woken(address indexed keeper, uint256 wokenMask);
 
     RebalanceHelper helper;
     IERC20 token0;
@@ -398,6 +400,154 @@ contract RebalanceHelperTest is VaultSetup {
         (uint256 after0, uint256 after1) = _balances(keeper);
         assertEq(after0, before0);
         assertEq(after1, before1);
+    }
+
+    //---------------------------//
+    // Waking the makers first   //
+    //---------------------------//
+
+    /// @dev What one honest venue pays for a wake sale of 0.0001 base at its bid, one bp under MID.
+    uint256 constant WAKE_AMOUNT = 0.0001 ether;
+    uint256 constant WAKE_OUT = WAKE_AMOUNT * (MID - MID / 10_000) / 1e18;
+
+    function _makers(uint256 n) internal returns (MockVenue[] memory venues) {
+        venues = new MockVenue[](n);
+        for (uint256 i; i < n; ++i) {
+            venues[i] = new MockVenue(address(token1), MID - MID / 10_000, MID + MID / 10_000);
+            token0.transfer(address(venues[i]), 1_000_000e6);
+            token1.transfer(address(venues[i]), 1_000 ether);
+        }
+    }
+
+    function _wake(MockVenue[] memory venues) internal pure returns (RebalanceHelper.Wake memory wake) {
+        address[] memory list = new address[](venues.length);
+        for (uint256 i; i < venues.length; ++i) {
+            list[i] = address(venues[i]);
+        }
+        wake = RebalanceHelper.Wake({venues: list, sellBase: true, amount: WAKE_AMOUNT, minAmountOut: WAKE_OUT});
+    }
+
+    function test_wake_sellsToEachMakerThenRebalances() public {
+        MockVenue[] memory venues = _makers(3);
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        vm.expectEmit(address(helper));
+        emit Woken(keeper, 7);
+        vm.prank(keeper);
+        uint256 woken = helper.wakeAndRebalance(intent, signature, _wake(venues));
+
+        assertEq(woken, 7);
+        assertEq(hook.nonce(), 1);
+        assertEq(hook.tickLower(), intent.tickLower);
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(before1 - after1, 3 * WAKE_AMOUNT);
+        assertEq(after0 - before0, 3 * WAKE_OUT);
+        _assertHelperHoldsNothing();
+    }
+
+    function test_wake_aFailingMakerIsSkippedAndItsSaleUndone() public {
+        MockVenue[] memory venues = _makers(3);
+        venues[1].setSwapReverts(true);
+        uint256 heldBefore = token1.balanceOf(address(venues[1]));
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+        (, uint256 before1) = _balances(keeper);
+
+        vm.prank(keeper);
+        uint256 woken = helper.wakeAndRebalance(intent, signature, _wake(venues));
+
+        assertEq(woken, 5);
+        assertEq(hook.nonce(), 1);
+        (, uint256 after1) = _balances(keeper);
+        assertEq(before1 - after1, 2 * WAKE_AMOUNT);
+        assertEq(token1.balanceOf(address(venues[1])), heldBefore);
+    }
+
+    /// @dev A venue's own `minAmountOut` check is not trusted: the helper measures what arrived.
+    function test_wake_aMakerThatUnderDeliversIsSkipped() public {
+        MockVenue[] memory venues = _makers(2);
+        venues[0].setDeliverBps(9_000);
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        vm.prank(keeper);
+        uint256 woken = helper.wakeAndRebalance(intent, signature, _wake(venues));
+
+        assertEq(woken, 2);
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(before1 - after1, WAKE_AMOUNT);
+        assertEq(after0 - before0, WAKE_OUT);
+    }
+
+    function test_wake_vaultRefuses_salesUndone() public {
+        MockVenue[] memory venues = _makers(3);
+        _setPoolOff(true, 790);
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        RebalanceHelper.Wake memory wake = _wake(venues);
+        vm.prank(keeper);
+        vm.expectRevert(_refused(ICuratedVault.Refusal.PoolOffReference));
+        helper.wakeAndRebalance(intent, signature, wake);
+
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(after0, before0);
+        assertEq(after1, before1);
+        assertEq(hook.nonce(), 0);
+    }
+
+    function test_wakeTradeBack_wakesThenTradesThePoolBackAndRebalances() public {
+        MockVenue[] memory venues = _makers(3);
+        _setPoolOff(true, 790);
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+
+        vm.prank(keeper);
+        (uint256 woken, bool zeroForOne, uint256 amountIn,) =
+            helper.wakeTradeBackAndRebalance(intent, signature, _wake(venues), 0, MAX_IN, MAX_IN);
+
+        assertEq(woken, 7);
+        assertTrue(zeroForOne);
+        assertGt(amountIn, 0);
+        assertEq(hook.nonce(), 1);
+        assertEq(_poolSqrt(), _refSqrt());
+        _assertHelperHoldsNothing();
+    }
+
+    /// @dev A caller without tokens or an allowance wakes nobody with the keeper's.
+    function test_wake_strangerCannotSellTheKeepersTokens() public {
+        MockVenue[] memory venues = _makers(2);
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        RebalanceHelper.Wake memory wake = _wake(venues);
+        vm.prank(makeAddr("stranger"));
+        uint256 woken = helper.wakeAndRebalance(intent, signature, wake);
+
+        assertEq(woken, 0);
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(after0, before0);
+        assertEq(after1, before1);
+    }
+
+    function test_wake_noVenues_isAPlainRebalance() public {
+        ICuratedVault.RebalanceIntent memory intent = _onReference();
+        bytes memory signature = _sign(intent);
+        RebalanceHelper.Wake memory wake;
+        vm.prank(keeper);
+        assertEq(helper.wakeAndRebalance(intent, signature, wake), 0);
+        assertEq(hook.nonce(), 1);
+    }
+
+    function test_sellToVenue_onlyTheHelperItself() public {
+        vm.prank(keeper);
+        vm.expectRevert(RebalanceHelper.OnlySelf.selector);
+        helper.sellToVenue(keeper, address(1), address(token1), address(token0), 1, 0);
     }
 
     //--------//
