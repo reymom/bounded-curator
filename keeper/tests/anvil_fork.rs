@@ -130,10 +130,20 @@ fn run(command: &mut Command) -> String {
 }
 
 async fn rpc(provider: &DynProvider, method: &'static str, params: Value) -> Value {
-    provider
-        .raw_request::<_, Value>(method.into(), params)
-        .await
-        .unwrap_or_else(|e| panic!("{method}: {e}"))
+    // Anvil fetches what it has not seen from the fork endpoint, and a public one rate-limits.
+    for attempt in 0.. {
+        match provider
+            .raw_request::<_, Value>(method.into(), params.clone())
+            .await
+        {
+            Ok(value) => return value,
+            Err(error) if attempt < 20 && error.to_string().contains("429") => {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            Err(error) => panic!("{method}: {error}"),
+        }
+    }
+    unreachable!()
 }
 
 /// Writes `amount` into a token's balance mapping.
@@ -671,11 +681,15 @@ async fn keeper_executes_intents_on_a_forked_vault() {
         tx_hash,
         block,
         by_keeper,
+        gas_used,
+        effective_gas_price,
+        woken_mask,
     } = executed.status
     else {
         panic!("{:?}", executed.status)
     };
     assert!(by_keeper);
+    assert_eq!(woken_mask, None);
     assert_eq!(executed.attempts, 1);
     let receipt = provider
         .get_transaction_receipt(tx_hash)
@@ -686,6 +700,11 @@ async fn keeper_executes_intents_on_a_forked_vault() {
     assert_eq!(
         (receipt.block_number, receipt.from, receipt.to),
         (Some(block), keeper_address, Some(helper))
+    );
+    assert_eq!(gas_used, Some(receipt.gas_used));
+    assert_eq!(
+        effective_gas_price.map(u128::from),
+        Some(receipt.effective_gas_price)
     );
     println!(
         "helper trade back and rebalance: gas used {}",
@@ -874,6 +893,7 @@ async fn keeper_executes_intents_on_a_forked_vault() {
         tx_hash,
         block,
         by_keeper: true,
+        ..
     } = executed.status
     else {
         panic!("{:?}", executed.status)
@@ -893,5 +913,178 @@ async fn keeper_executes_intents_on_a_forked_vault() {
         .unwrap()
         .unwrap();
     assert_eq!(latest.header.timestamp, target_time);
+
+    //------------------------------------------------------------------//
+    // The wake: sales to the makers first, through the same Titan route //
+    //------------------------------------------------------------------//
+    // On this fork the makers' quotes are already fresh (the fixture's overrides and the clock
+    // make them so), so the sales are not what forms the reference here. What is tested is the
+    // call path: the keeper's configured wake goes out, the helper emits `Woken`, each sale that
+    // fills is paid by the keeper, and the rebalance executes behind them.
+    let wake_amount = U256::from(50_000_000_000_000u64);
+    let outside = Via::Wake {
+        venues: Some(vec![vault]),
+        amount: None,
+        min_amount_out: None,
+    };
+    let (code, body) = running
+        .post(&submission(intent(350, 3, target_time + 3_600), outside))
+        .await;
+    assert_eq!(code, 400, "{body}");
+    let larger = Via::Wake {
+        venues: None,
+        amount: Some(wake_amount + U256::from(1)),
+        min_amount_out: None,
+    };
+    assert_eq!(
+        running
+            .post(&submission(intent(350, 3, target_time + 3_600), larger))
+            .await
+            .0,
+        400
+    );
+
+    let kinds = [
+        (
+            "wake",
+            Via::Wake {
+                venues: None,
+                amount: None,
+                min_amount_out: None,
+            },
+        ),
+        (
+            "wakeTradeBack",
+            Via::WakeTradeBack {
+                venues: None,
+                amount: None,
+                min_amount_out: None,
+                target_deviation_bps: 0,
+                max_amount0_in: None,
+                max_amount1_in: None,
+            },
+        ),
+    ];
+    for (i, (kind, via)) in kinds.into_iter().enumerate() {
+        let nonce = 3 + i as u64;
+        let weth_before = IERC20::new(WETH, &provider)
+            .balanceOf(keeper_address)
+            .call()
+            .await
+            .unwrap();
+        let usdc_before = IERC20::new(USDC, &provider)
+            .balanceOf(keeper_address)
+            .call()
+            .await
+            .unwrap();
+        let woken = intent(350 + 50 * i as i32, nonce, target_time + 3_600);
+        let (code, body) = running.post(&submission(woken.clone(), via)).await;
+        assert_eq!(code, 201, "{body}");
+        let hash: B256 = body["hash"].as_str().unwrap().parse().unwrap();
+        let executed = running
+            .wait_for(hash, "the wake intent to execute", |r| {
+                !r.status.is_pending()
+            })
+            .await;
+        let Status::Executed {
+            tx_hash,
+            by_keeper: true,
+            gas_used,
+            effective_gas_price,
+            woken_mask,
+            ..
+        } = executed.status
+        else {
+            panic!("{:?}", executed.status)
+        };
+        let receipt = provider
+            .get_transaction_receipt(tx_hash)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.to, Some(helper));
+        let sent = provider
+            .get_transaction_by_hash(tx_hash)
+            .await
+            .unwrap()
+            .unwrap();
+        use alloy::consensus::Transaction as _;
+        let selector: [u8; 4] = if i == 0 {
+            [0xd4, 0x01, 0x79, 0x7d]
+        } else {
+            [0x15, 0x11, 0xfc, 0xe3]
+        };
+        assert_eq!(sent.input()[..4], selector);
+        assert_eq!(sent.gas_limit(), if i == 0 { 4_500_000 } else { 5_000_000 });
+        // The record holds what the receipt says the execution cost.
+        assert_eq!(gas_used, Some(receipt.gas_used));
+        assert_eq!(
+            effective_gas_price.map(u128::from),
+            Some(receipt.effective_gas_price)
+        );
+        assert_eq!(executed.gas_used, receipt.gas_used);
+        assert_eq!(
+            executed.gas_cost_wei,
+            receipt.gas_used as u128 * receipt.effective_gas_price
+        );
+        // Seven venues were named; each sale that filled took the wake's amount of WETH.
+        let mask = woken_mask.expect("the helper emitted Woken");
+        assert!(mask < 1 << 7);
+        let weth_after = IERC20::new(WETH, &provider)
+            .balanceOf(keeper_address)
+            .call()
+            .await
+            .unwrap();
+        let usdc_after = IERC20::new(USDC, &provider)
+            .balanceOf(keeper_address)
+            .call()
+            .await
+            .unwrap();
+        let sold = wake_amount * U256::from(mask.count_ones());
+        if i == 0 {
+            assert_eq!(weth_before - weth_after, sold);
+            assert!(usdc_after - usdc_before >= U256::from(85_000u64 * mask.count_ones() as u64));
+        } else {
+            // The trade back between the sales and the rebalance moves the same two balances.
+            assert_ne!(weth_before - weth_after, U256::ZERO);
+        }
+        println!(
+            "{kind}: woken mask {mask:07b}, gas used {}, WETH sold in the sales {sold}, WETH {weth_before} -> {weth_after}, USDC {usdc_before} -> {usdc_after}",
+            receipt.gas_used,
+        );
+        assert_eq!(
+            on_chain.nonce().call().await.unwrap(),
+            U256::from(nonce + 1)
+        );
+        assert_eq!(
+            on_chain.tickUpper().call().await.unwrap().as_i32(),
+            woken.tick_upper
+        );
+    }
+
+    // What the product page reads.
+    let stats: Value = reqwest::get(format!("{}/stats", running.api))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    println!("stats: {stats}");
+    assert_eq!(
+        (
+            stats["total"].as_u64(),
+            stats["executed"].as_u64(),
+            stats["refused"].as_u64()
+        ),
+        (Some(6), Some(5), Some(1))
+    );
+    assert_eq!(stats["executedByKeeper"], 5);
+    assert_eq!(stats["pending"], 0);
+    assert!(stats["medianBlocksWaited"].as_u64().unwrap() >= 1);
+    assert!(
+        stats["p90BlocksWaited"].as_u64().unwrap() >= stats["medianBlocksWaited"].as_u64().unwrap()
+    );
+    assert!(stats["gasUsed"].as_u64().unwrap() > 3_000_000);
+    assert!(stats["gasCostEth"].as_str().unwrap().starts_with("0.0"));
     running.stop().await;
 }

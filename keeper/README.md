@@ -138,13 +138,13 @@ intent: the executing one, and on the `public` route the refused ones before it.
 `refused`, `expired`) filters. `GET /health` reports the keeper's address, the vault, the route,
 the configured wake, the number of pending intents and the loop's last pass.
 
-`GET /stats` sums the store up:
+`GET /stats` sums the store up (here, the fork test's run):
 
 ```json
 {
   "total": 6, "pending": 0, "executed": 5, "executedByKeeper": 5, "refused": 1, "expired": 0,
   "medianBlocksWaited": 1, "p90BlocksWaited": 3, "maxBlocksWaited": 3,
-  "attempts": 7, "gasUsed": 9000000, "gasCostWei": "3888000000000000", "gasCostEth": "0.003888"
+  "attempts": 7, "gasUsed": 5642975, "gasCostWei": "1805656314592500", "gasCostEth": "0.0018056563145925"
 }
 ```
 
@@ -318,8 +318,9 @@ The keeper has never sent a transaction to mainnet. Before it does:
 - The Titan route was exercised against a stand-in. The request has the shape `script/live_probe.py`
   used live (`txs`, `blockNumber`), but this code has not talked to Titan's RPC.
 - The gas limits and the fees are fixed in the configuration, per kind of call. On the fork test a
-  plain rebalance used 645,618 gas and a trade back with a rebalance 1,025,284, with five venues
-  behind the reference. A limit has to cover the sales and the reference's reads, twice with a
+  plain rebalance used 645,618 gas, a trade back with a rebalance 1,025,284, a wake of seven
+  venues (five filled) with a rebalance 1,534,226, and the wake with both 1,792,309, with five
+  venues behind the reference. A limit has to cover the sales and the reference's reads, twice with a
   trade back, and the fee has to win a place in the builder's block.
 - The wake has run on a fork where the quotes were fresh anyway. That the keeper's own wake
   transaction brings the makers' quotes into a Titan block is measured for the probe contract, not
