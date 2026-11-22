@@ -17,8 +17,8 @@ import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 import {CuratedVaultHook} from "../CuratedVaultHook.sol";
 import {ICuratedVault} from "../interfaces/ICuratedVault.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
-import {IPropAMM} from "../interfaces/IPropAMM.sol";
 import {ReferencePrice} from "../libraries/ReferencePrice.sol";
+import {MakerWake} from "./MakerWake.sol";
 
 /// @title RebalanceHelper
 /// @notice Trades a vault's pool back towards the price reference and submits a curator intent, in
@@ -40,23 +40,17 @@ import {ReferencePrice} from "../libraries/ReferencePrice.sol";
 /// fee the trade is arbitrage and pays; inside the fee it costs a little, which is the price of
 /// having the rebalance execute now.
 ///
-/// The `wake` variants first sell a small amount to each maker the caller names. A builder that
-/// lands a maker's quote only for transactions that trade against it then places the quote before
-/// this one, so the reference the vault reads forms in this transaction. Measured on mainnet, 19 Nov
-/// 2026: with such sales the reference formed in every Titan-built block probed, against one
-/// transaction in twenty that only read.
+/// The `wake` variants first sell a small amount to each maker the caller names (see `MakerWake`),
+/// so the reference the vault reads forms in this transaction.
 /// @dev Bound to one vault at deployment. Holds no tokens between calls. The caller approves this
 /// contract for the token it may have to sell.
-contract RebalanceHelper is IUnlockCallback {
+contract RebalanceHelper is IUnlockCallback, MakerWake {
     using SafeERC20 for IERC20;
     using StateLibrary for IPoolManager;
 
     uint256 internal constant BPS = 10_000;
     /// @dev sqrt(1e36): the scale of `_sqrtFactor`.
     uint256 internal constant SQRT_SCALE = 1e18;
-
-    /// @dev Gas for one sale to a maker, so one that burns gas cannot take the transaction's.
-    uint256 public constant WAKE_GAS = 500_000;
 
     CuratedVaultHook public immutable vault;
     IPoolManager public immutable poolManager;
@@ -93,9 +87,6 @@ contract RebalanceHelper is IUnlockCallback {
     /// @notice There is no reference in this block, so no price to trade towards and no rebalance.
     error NoReference();
     error OnlyPoolManager();
-    error OnlySelf();
-    /// @notice A maker delivered less than the caller accepts.
-    error WakeShortfall(uint256 amountOut);
 
     constructor(CuratedVaultHook vault_) {
         vault = vault_;
@@ -161,37 +152,10 @@ contract RebalanceHelper is IUnlockCallback {
         vault.rebalance(intent, signature);
     }
 
-    /// @notice One sale of a wake. Only this contract calls it, so that a failing sale is undone on
-    /// its own.
-    /// @dev The payer is always the caller of the wake: this contract passes it, nobody else can.
-    function sellToVenue(
-        address payer,
-        address venue,
-        address tokenIn,
-        address tokenOut,
-        uint256 amount,
-        uint256 minAmountOut
-    ) external {
-        if (msg.sender != address(this)) revert OnlySelf();
-        uint256 before = IERC20(tokenOut).balanceOf(payer);
-        IERC20(tokenIn).safeTransferFrom(payer, venue, amount);
-        IPropAMM(venue).swap(tokenIn, tokenOut, amount, minAmountOut, payer, block.timestamp);
-        // A venue's own `minAmountOut` check is its word; the balance is the fact.
-        uint256 received = IERC20(tokenOut).balanceOf(payer) - before;
-        if (received < minAmountOut) revert WakeShortfall(received);
-    }
-
     function _wake(Wake calldata wake) internal returns (uint256 wokenMask) {
-        uint256 n = wake.venues.length;
-        if (n == 0) return 0;
+        if (wake.venues.length == 0) return 0;
         (address tokenIn, address tokenOut) = wake.sellBase ? (base, quote) : (quote, base);
-        for (uint256 i; i < n; ++i) {
-            try this.sellToVenue{gas: WAKE_GAS}(
-                msg.sender, wake.venues[i], tokenIn, tokenOut, wake.amount, wake.minAmountOut
-            ) {
-                wokenMask |= 1 << i;
-            } catch {}
-        }
+        wokenMask = _wake(wake.venues, tokenIn, tokenOut, wake.amount, wake.minAmountOut);
         emit Woken(msg.sender, wokenMask);
     }
 

@@ -10,6 +10,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
+import {MakerWake} from "../src/periphery/MakerWake.sol";
 import {RebalanceHelper} from "../src/periphery/RebalanceHelper.sol";
 import {MockVenue} from "./mocks/MockVenue.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
@@ -546,7 +547,7 @@ contract RebalanceHelperTest is VaultSetup {
 
     function test_sellToVenue_onlyTheHelperItself() public {
         vm.prank(keeper);
-        vm.expectRevert(RebalanceHelper.OnlySelf.selector);
+        vm.expectRevert(MakerWake.OnlySelf.selector);
         helper.sellToVenue(keeper, address(1), address(token1), address(token0), 1, 0);
     }
 
