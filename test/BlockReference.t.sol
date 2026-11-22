@@ -38,6 +38,7 @@ contract BlockReferenceTest is Test {
     // 1,800 USDC per WETH, in the reference's units.
     uint256 constant MID = 1800e6;
     uint256 constant WAKE_AMOUNT = 0.0001 ether;
+    uint256 constant READ_GAS = 1_000_000;
     /// @dev What one honest maker pays for a wake sale at its bid, one bp under MID.
     uint256 constant WAKE_OUT = WAKE_AMOUNT * (MID - MID / 10_000) / 1e18;
 
@@ -56,7 +57,7 @@ contract BlockReferenceTest is Test {
         weth = new MockERC20("Wrapped Ether", "WETH", 18);
         usdc = new MockERC20("USD Coin", "USDC", 6);
         ref = new MockReference(address(weth), address(usdc), MID);
-        blockRef = new BlockReference(ref);
+        blockRef = new BlockReference(ref, READ_GAS);
         weth.mint(keeper, 1_000 ether);
         usdc.mint(keeper, 1_000_000e6);
         vm.startPrank(keeper);
@@ -173,6 +174,22 @@ contract BlockReferenceTest is Test {
         assertFalse(ok);
         (bool tried,) = blockRef.tryRead();
         assertFalse(tried);
+    }
+
+    /// @dev A read that may store needs the floor of gas left; one served from storage does not.
+    function test_read_belowTheGasFloor_reverts_servingDoesNot() public {
+        vm.expectPartialRevert(BlockReference.ReadGasTooLow.selector);
+        blockRef.read{gas: READ_GAS / 2}();
+        vm.expectPartialRevert(BlockReference.ReadGasTooLow.selector);
+        blockRef.tryRead{gas: READ_GAS / 2}();
+        (bool stored,) = blockRef.stored();
+        assertFalse(stored);
+
+        blockRef.read();
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.read{gas: 50_000}();
+        assertTrue(ok);
+        assertEq(reading.mid, MID);
+        assertEq(blockRef.minReadGas(), READ_GAS);
     }
 
     function test_read_emitsOneEventWithTheBlockTheMidTheVenuesTheMaskAndTheCaller() public {

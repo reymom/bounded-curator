@@ -24,6 +24,10 @@ import {MakerWake} from "./periphery/MakerWake.sol";
 /// - A block without a reading stays without one until somebody reads and the reference forms.
 ///   No reading is carried over from an earlier block.
 ///
+/// A read starved of gas would drop the venues the reference asks last and store what the others
+/// said for the whole block, so a read that may store must start with `minReadGas` left: enough
+/// for every venue's full allowance.
+///
 /// It is an `IPriceReference` as well, so a contract built for one can point at this one unchanged.
 /// `tryRead` is `read` in the reference's own types. `tryReadWithQuote` passes through: a quote for
 /// an exact size is taken from the venues when it is asked for, so it reads the reference again and
@@ -67,6 +71,8 @@ contract BlockReference is IPriceReference, MakerWake {
 
     /// @notice The reference every reading comes from.
     IPriceReference public immutable priceReference;
+    /// @notice Least gas left at the start of a read that may store, fixed at deployment.
+    uint256 public immutable minReadGas;
     /// @inheritdoc IPriceReference
     address public immutable base;
     /// @inheritdoc IPriceReference
@@ -85,6 +91,8 @@ contract BlockReference is IPriceReference, MakerWake {
 
     error Reentrancy();
     error TooManyVenues();
+    /// @notice A read that may store started with less than `minReadGas`.
+    error ReadGasTooLow(uint256 gasLeft, uint256 minReadGas);
 
     /// @dev Held across every call out: to the reference, its venues and the makers of a wake.
     modifier nonReentrant() {
@@ -103,8 +111,11 @@ contract BlockReference is IPriceReference, MakerWake {
         }
     }
 
-    constructor(IPriceReference priceReference_) {
+    /// @param minReadGas_ For a `PropAmmReference`, at least two quote calls per venue at its
+    /// `venueGasLimit`, each with the 64th a call keeps back, plus the reference's own work.
+    constructor(IPriceReference priceReference_, uint256 minReadGas_) {
         priceReference = priceReference_;
+        minReadGas = minReadGas_;
         base = priceReference_.base();
         quote = priceReference_.quote();
         _baseIsToken0 = base < quote;
@@ -188,6 +199,7 @@ contract BlockReference is IPriceReference, MakerWake {
     /// @dev Reads the reference and stores the reading when it forms and its mid is a price a pool can
     /// hold. A reference that reverts has not formed.
     function _readAndStore(uint256 wokenMask) internal returns (bool ok, Reading memory reading) {
+        if (gasleft() < minReadGas) revert ReadGasTooLow(gasleft(), minReadGas);
         try priceReference.tryRead() returns (bool ok_, Reading memory reading_) {
             (ok, reading) = (ok_, reading_);
         } catch {

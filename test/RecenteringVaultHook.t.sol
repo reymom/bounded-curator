@@ -76,7 +76,7 @@ contract RecenteringVaultHookTest is VaultSetup {
         token0 = IERC20(Currency.unwrap(currency0));
         token1 = IERC20(Currency.unwrap(currency1));
 
-        blockRef = new BlockReference(ref);
+        blockRef = new BlockReference(ref, 1_000_000);
         vault = _deployRecentering(_params(blockRef, currency0, currency1), RECENTER_HALF_WIDTH, minDrift);
         int24 centre = _refTick(MID);
         vault.initializePool(vault.referenceSqrtPriceX96(MID), centre - HALF_WIDTH, centre + HALF_WIDTH);
