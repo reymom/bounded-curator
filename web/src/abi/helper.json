@@ -1,0 +1,637 @@
+[
+ {
+  "type": "constructor",
+  "inputs": [
+   {
+    "name": "vault_",
+    "type": "address",
+    "internalType": "contract CuratedVaultHook"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "WAKE_GAS",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "base",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "poolId",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bytes32",
+    "internalType": "PoolId"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "poolManager",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "contract IPoolManager"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "priceReference",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "contract IPriceReference"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "quote",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "sellToVenue",
+  "inputs": [
+   {
+    "name": "payer",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "venue",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "tokenIn",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "tokenOut",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "amount",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "minAmountOut",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "targetFor",
+  "inputs": [
+   {
+    "name": "refSqrtPriceX96",
+    "type": "uint160",
+    "internalType": "uint160"
+   },
+   {
+    "name": "sqrtPriceX96",
+    "type": "uint160",
+    "internalType": "uint160"
+   },
+   {
+    "name": "targetDeviationBps",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "zeroForOne",
+    "type": "bool",
+    "internalType": "bool"
+   },
+   {
+    "name": "target",
+    "type": "uint160",
+    "internalType": "uint160"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "tradeBackAndRebalance",
+  "inputs": [
+   {
+    "name": "intent",
+    "type": "tuple",
+    "internalType": "struct ICuratedVault.RebalanceIntent",
+    "components": [
+     {
+      "name": "tickLower",
+      "type": "int24",
+      "internalType": "int24"
+     },
+     {
+      "name": "tickUpper",
+      "type": "int24",
+      "internalType": "int24"
+     },
+     {
+      "name": "boundMode",
+      "type": "uint8",
+      "internalType": "enum ICuratedVault.BoundMode"
+     },
+     {
+      "name": "maxDeviationBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "swapZeroForOne",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "swapAmountIn",
+      "type": "uint256",
+      "internalType": "uint256"
+     },
+     {
+      "name": "maxShortfallBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "deadline",
+      "type": "uint48",
+      "internalType": "uint48"
+     },
+     {
+      "name": "nonce",
+      "type": "uint256",
+      "internalType": "uint256"
+     }
+    ]
+   },
+   {
+    "name": "signature",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "targetDeviationBps",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "maxAmount0In",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "maxAmount1In",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "zeroForOne",
+    "type": "bool",
+    "internalType": "bool"
+   },
+   {
+    "name": "amountIn",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "amountOut",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "unlockCallback",
+  "inputs": [
+   {
+    "name": "data",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "vault",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "contract CuratedVaultHook"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "wakeAndRebalance",
+  "inputs": [
+   {
+    "name": "intent",
+    "type": "tuple",
+    "internalType": "struct ICuratedVault.RebalanceIntent",
+    "components": [
+     {
+      "name": "tickLower",
+      "type": "int24",
+      "internalType": "int24"
+     },
+     {
+      "name": "tickUpper",
+      "type": "int24",
+      "internalType": "int24"
+     },
+     {
+      "name": "boundMode",
+      "type": "uint8",
+      "internalType": "enum ICuratedVault.BoundMode"
+     },
+     {
+      "name": "maxDeviationBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "swapZeroForOne",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "swapAmountIn",
+      "type": "uint256",
+      "internalType": "uint256"
+     },
+     {
+      "name": "maxShortfallBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "deadline",
+      "type": "uint48",
+      "internalType": "uint48"
+     },
+     {
+      "name": "nonce",
+      "type": "uint256",
+      "internalType": "uint256"
+     }
+    ]
+   },
+   {
+    "name": "signature",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "wake",
+    "type": "tuple",
+    "internalType": "struct RebalanceHelper.Wake",
+    "components": [
+     {
+      "name": "venues",
+      "type": "address[]",
+      "internalType": "address[]"
+     },
+     {
+      "name": "sellBase",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "amount",
+      "type": "uint256",
+      "internalType": "uint256"
+     },
+     {
+      "name": "minAmountOut",
+      "type": "uint256",
+      "internalType": "uint256"
+     }
+    ]
+   }
+  ],
+  "outputs": [
+   {
+    "name": "wokenMask",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "wakeTradeBackAndRebalance",
+  "inputs": [
+   {
+    "name": "intent",
+    "type": "tuple",
+    "internalType": "struct ICuratedVault.RebalanceIntent",
+    "components": [
+     {
+      "name": "tickLower",
+      "type": "int24",
+      "internalType": "int24"
+     },
+     {
+      "name": "tickUpper",
+      "type": "int24",
+      "internalType": "int24"
+     },
+     {
+      "name": "boundMode",
+      "type": "uint8",
+      "internalType": "enum ICuratedVault.BoundMode"
+     },
+     {
+      "name": "maxDeviationBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "swapZeroForOne",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "swapAmountIn",
+      "type": "uint256",
+      "internalType": "uint256"
+     },
+     {
+      "name": "maxShortfallBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "deadline",
+      "type": "uint48",
+      "internalType": "uint48"
+     },
+     {
+      "name": "nonce",
+      "type": "uint256",
+      "internalType": "uint256"
+     }
+    ]
+   },
+   {
+    "name": "signature",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "wake",
+    "type": "tuple",
+    "internalType": "struct RebalanceHelper.Wake",
+    "components": [
+     {
+      "name": "venues",
+      "type": "address[]",
+      "internalType": "address[]"
+     },
+     {
+      "name": "sellBase",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "amount",
+      "type": "uint256",
+      "internalType": "uint256"
+     },
+     {
+      "name": "minAmountOut",
+      "type": "uint256",
+      "internalType": "uint256"
+     }
+    ]
+   },
+   {
+    "name": "targetDeviationBps",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "maxAmount0In",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "maxAmount1In",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "wokenMask",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "zeroForOne",
+    "type": "bool",
+    "internalType": "bool"
+   },
+   {
+    "name": "amountIn",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "amountOut",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "event",
+  "name": "TradedBack",
+  "inputs": [
+   {
+    "name": "keeper",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   },
+   {
+    "name": "zeroForOne",
+    "type": "bool",
+    "indexed": false,
+    "internalType": "bool"
+   },
+   {
+    "name": "amountIn",
+    "type": "uint256",
+    "indexed": false,
+    "internalType": "uint256"
+   },
+   {
+    "name": "amountOut",
+    "type": "uint256",
+    "indexed": false,
+    "internalType": "uint256"
+   },
+   {
+    "name": "sqrtPriceX96",
+    "type": "uint160",
+    "indexed": false,
+    "internalType": "uint160"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "Woken",
+  "inputs": [
+   {
+    "name": "keeper",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   },
+   {
+    "name": "wokenMask",
+    "type": "uint256",
+    "indexed": false,
+    "internalType": "uint256"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "error",
+  "name": "AddressEmptyCode",
+  "inputs": [
+   {
+    "name": "target",
+    "type": "address",
+    "internalType": "address"
+   }
+  ]
+ },
+ {
+  "type": "error",
+  "name": "AddressInsufficientBalance",
+  "inputs": [
+   {
+    "name": "account",
+    "type": "address",
+    "internalType": "address"
+   }
+  ]
+ },
+ {
+  "type": "error",
+  "name": "FailedInnerCall",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "NoReference",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "OnlyPoolManager",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "OnlySelf",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "SafeERC20FailedOperation",
+  "inputs": [
+   {
+    "name": "token",
+    "type": "address",
+    "internalType": "address"
+   }
+  ]
+ },
+ {
+  "type": "error",
+  "name": "WakeShortfall",
+  "inputs": [
+   {
+    "name": "amountOut",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ]
+ }
+]
