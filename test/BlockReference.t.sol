@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
+
+import {BlockReference} from "../src/BlockReference.sol";
+import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
+import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
+import {MakerWake} from "../src/periphery/MakerWake.sol";
+import {MockReference} from "./mocks/MockReference.sol";
+import {MockVenue} from "./mocks/MockVenue.sol";
+
+/// @notice A second contract that reads the block reference: an action that only runs on a reading
+/// of this block, and reverts without one. It knows nothing of the vault.
+contract ReadingGate {
+    BlockReference public immutable blockReference;
+
+    event Acted(uint256 mid, uint256 venuesUsed, uint256 wokenMask);
+
+    error NoReading();
+
+    constructor(BlockReference blockReference_) {
+        blockReference = blockReference_;
+    }
+
+    function act() external returns (uint256 mid) {
+        (bool ok, BlockReference.BlockReading memory reading) = blockReference.read();
+        if (!ok) revert NoReading();
+        emit Acted(reading.mid, reading.venuesUsed, reading.wokenMask);
+        return reading.mid;
+    }
+}
+
+/// @notice The block reference over a mock reference whose answer the test sets and whose reads it
+/// counts, with mock makers to wake.
+contract BlockReferenceTest is Test {
+    // 1,800 USDC per WETH, in the reference's units.
+    uint256 constant MID = 1800e6;
+    uint256 constant WAKE_AMOUNT = 0.0001 ether;
+    /// @dev What one honest maker pays for a wake sale at its bid, one bp under MID.
+    uint256 constant WAKE_OUT = WAKE_AMOUNT * (MID - MID / 10_000) / 1e18;
+
+    event ReadingStored(
+        uint256 indexed blockNumber, address indexed caller, uint256 mid, uint256 venuesUsed, uint256 wokenMask
+    );
+    event Acted(uint256 mid, uint256 venuesUsed, uint256 wokenMask);
+
+    MockERC20 weth;
+    MockERC20 usdc;
+    MockReference ref;
+    BlockReference blockRef;
+    address keeper = makeAddr("keeper");
+
+    function setUp() public {
+        weth = new MockERC20("Wrapped Ether", "WETH", 18);
+        usdc = new MockERC20("USD Coin", "USDC", 6);
+        ref = new MockReference(address(weth), address(usdc), MID);
+        blockRef = new BlockReference(ref);
+        weth.mint(keeper, 1_000 ether);
+        usdc.mint(keeper, 1_000_000e6);
+        vm.startPrank(keeper);
+        weth.approve(address(blockRef), type(uint256).max);
+        usdc.approve(address(blockRef), type(uint256).max);
+        vm.stopPrank();
+    }
+
+    //----------//
+    // Helpers  //
+    //----------//
+
+    function _makers(uint256 n) internal returns (address[] memory list, MockVenue[] memory venues) {
+        list = new address[](n);
+        venues = new MockVenue[](n);
+        for (uint256 i; i < n; ++i) {
+            venues[i] = new MockVenue(address(weth), MID - MID / 10_000, MID + MID / 10_000);
+            weth.mint(address(venues[i]), 1_000 ether);
+            usdc.mint(address(venues[i]), 1_000_000e6);
+            list[i] = address(venues[i]);
+        }
+    }
+
+    function _assertReading(BlockReference.BlockReading memory reading, uint256 mid, uint256 wokenMask) internal view {
+        assertEq(reading.blockNumber, block.number, "block");
+        assertEq(reading.mid, mid, "mid");
+        assertEq(reading.sqrtPriceX96, ReferencePrice.toSqrtPriceX96(mid, address(weth) < address(usdc)), "sqrt");
+        assertEq(reading.venuesUsed, ref.venuesUsed(), "venues");
+        assertEq(reading.wokenMask, wokenMask, "mask");
+    }
+
+    //-----------------------//
+    // One reading per block //
+    //-----------------------//
+
+    function test_read_storesTheReadingAndServesItForTheRestOfTheBlock() public {
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.read();
+        assertTrue(ok);
+        _assertReading(reading, MID, 0);
+        assertEq(ref.reads(), 1);
+
+        // The reference moves later in the block: callers still get the first reading, and the
+        // reference is not read again.
+        ref.setMid(MID * 2);
+        vm.prank(makeAddr("later"));
+        (ok, reading) = blockRef.read();
+        assertTrue(ok);
+        _assertReading(reading, MID, 0);
+        assertEq(ref.reads(), 1);
+    }
+
+    function test_read_aNewBlockNeedsANewRead() public {
+        blockRef.read();
+        ref.setMid(MID + 1e6);
+        vm.roll(block.number + 1);
+
+        (bool ok, BlockReference.BlockReading memory stored) = blockRef.stored();
+        assertFalse(ok);
+        assertEq(stored.mid, 0);
+
+        (bool read, BlockReference.BlockReading memory reading) = blockRef.read();
+        assertTrue(read);
+        _assertReading(reading, MID + 1e6, 0);
+        assertEq(ref.reads(), 2);
+    }
+
+    /// @dev A reading is never carried into a block whose own read does not form.
+    function test_read_anEarlierBlocksReadingIsNeverServed() public {
+        blockRef.read();
+        vm.roll(block.number + 1);
+        ref.setAvailable(false);
+
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.read();
+        assertFalse(ok);
+        assertEq(reading.blockNumber, 0);
+        assertEq(reading.mid, 0);
+        (bool tried, IPriceReference.Reading memory raw) = blockRef.tryRead();
+        assertFalse(tried);
+        assertEq(raw.venuesUsed, 1);
+    }
+
+    /// @dev A failed read stores nothing, so the next caller in the block reads again and can get
+    /// one.
+    function test_read_noReference_storesNothing_andTheNextReadTriesAgain() public {
+        ref.setAvailable(false);
+        vm.recordLogs();
+        (bool ok,) = blockRef.read();
+        assertFalse(ok);
+        assertEq(vm.getRecordedLogs().length, 0);
+        (bool stored,) = blockRef.stored();
+        assertFalse(stored);
+
+        ref.setAvailable(true);
+        (bool read, BlockReference.BlockReading memory reading) = blockRef.read();
+        assertTrue(read);
+        _assertReading(reading, MID, 0);
+        assertEq(ref.reads(), 2);
+    }
+
+    function test_read_aReferenceThatReverts_isNoReading() public {
+        ref.setReverting(true);
+        (bool ok,) = blockRef.read();
+        assertFalse(ok);
+        (bool tried,) = blockRef.tryRead();
+        assertFalse(tried);
+        (bool stored,) = blockRef.stored();
+        assertFalse(stored);
+    }
+
+    /// @dev A mid no pool can hold is not stored: a zero mid, here.
+    function test_read_aMidNoPoolCanHold_isNoReading() public {
+        ref.setMid(0);
+        (bool ok,) = blockRef.read();
+        assertFalse(ok);
+        (bool tried,) = blockRef.tryRead();
+        assertFalse(tried);
+    }
+
+    function test_read_emitsOneEventWithTheBlockTheMidTheVenuesTheMaskAndTheCaller() public {
+        vm.roll(1234);
+        vm.expectEmit(address(blockRef));
+        emit ReadingStored(1234, keeper, MID, 5, 0);
+        vm.prank(keeper);
+        blockRef.read();
+
+        // Served from storage: no event.
+        vm.recordLogs();
+        blockRef.read();
+        assertEq(vm.getRecordedLogs().length, 0);
+    }
+
+    //---------//
+    // Waking  //
+    //---------//
+
+    function test_wakeAndRead_sellsToEachMakerThenReadsAndStores() public {
+        (address[] memory list,) = _makers(3);
+        (uint256 wethBefore, uint256 usdcBefore) = (weth.balanceOf(keeper), usdc.balanceOf(keeper));
+
+        vm.expectEmit(address(blockRef));
+        emit ReadingStored(block.number, keeper, MID, 5, 7);
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+
+        assertTrue(ok);
+        _assertReading(reading, MID, 7);
+        assertEq(wethBefore - weth.balanceOf(keeper), 3 * WAKE_AMOUNT);
+        assertEq(usdc.balanceOf(keeper) - usdcBefore, 3 * WAKE_OUT);
+        assertEq(weth.balanceOf(address(blockRef)), 0);
+        assertEq(usdc.balanceOf(address(blockRef)), 0);
+
+        // The mask stays with the reading for the rest of the block.
+        (, BlockReference.BlockReading memory again) = blockRef.read();
+        _assertReading(again, MID, 7);
+    }
+
+    /// @dev A maker whose swap reverts, and one that delivers less than the caller accepts, are
+    /// skipped; the caller pays only for the sales that filled.
+    function test_wakeAndRead_aFailingOrShortMakerIsSkipped() public {
+        (address[] memory list, MockVenue[] memory venues) = _makers(4);
+        venues[1].setSwapReverts(true);
+        venues[3].setDeliverBps(9_000);
+        uint256 wethBefore = weth.balanceOf(keeper);
+
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+
+        assertTrue(ok);
+        _assertReading(reading, MID, 5);
+        assertEq(wethBefore - weth.balanceOf(keeper), 2 * WAKE_AMOUNT);
+    }
+
+    function test_wakeAndRead_sellsTheQuoteToken() public {
+        (address[] memory list,) = _makers(2);
+        uint256 amount = 1e6;
+        uint256 out = amount * 1e18 / (MID + MID / 10_000);
+        (uint256 wethBefore, uint256 usdcBefore) = (weth.balanceOf(keeper), usdc.balanceOf(keeper));
+
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, false, amount, out);
+
+        assertTrue(ok);
+        assertEq(reading.wokenMask, 3);
+        assertEq(usdcBefore - usdc.balanceOf(keeper), 2 * amount);
+        assertEq(weth.balanceOf(keeper) - wethBefore, 2 * out);
+    }
+
+    /// @dev The block already has a reading: it is returned, nothing is sold, the reference is not
+    /// read again.
+    function test_wakeAndRead_readingAlreadyStored_sellsNothing() public {
+        blockRef.read();
+        (address[] memory list,) = _makers(3);
+        uint256 wethBefore = weth.balanceOf(keeper);
+
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+
+        assertTrue(ok);
+        _assertReading(reading, MID, 0);
+        assertEq(weth.balanceOf(keeper), wethBefore);
+        assertEq(ref.reads(), 1);
+    }
+
+    /// @dev The reference does not form after the sales: nothing is stored, the sales stand, and the
+    /// caller learns which filled.
+    function test_wakeAndRead_noReference_salesStand_maskReturned() public {
+        (address[] memory list,) = _makers(3);
+        ref.setAvailable(false);
+        uint256 wethBefore = weth.balanceOf(keeper);
+
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+
+        assertFalse(ok);
+        assertEq(reading.wokenMask, 7);
+        assertEq(reading.mid, 0);
+        assertEq(wethBefore - weth.balanceOf(keeper), 3 * WAKE_AMOUNT);
+        (bool stored,) = blockRef.stored();
+        assertFalse(stored);
+    }
+
+    function test_wakeAndRead_tooManyVenues_reverts() public {
+        address[] memory list = new address[](33);
+        vm.expectRevert(BlockReference.TooManyVenues.selector);
+        blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+    }
+
+    /// @dev A caller without tokens or an allowance sells nothing with someone else's, and still
+    /// gets a plain reading.
+    function test_wakeAndRead_strangerSellsNothingOfTheKeepers() public {
+        (address[] memory list,) = _makers(2);
+        uint256 wethBefore = weth.balanceOf(keeper);
+
+        vm.prank(makeAddr("stranger"));
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+
+        assertTrue(ok);
+        assertEq(reading.wokenMask, 0);
+        assertEq(weth.balanceOf(keeper), wethBefore);
+    }
+
+    //----------------------------------------//
+    // No price but the reference's, in block //
+    //----------------------------------------//
+
+    /// @dev A venue behind the reference that calls back during the read cannot read, and so cannot
+    /// store, through the block reference: the reading stored is the outer one.
+    function test_noWriter_aVenueCalledDuringTheReadCannotStore() public {
+        ref.setReentry(address(blockRef), abi.encodeCall(BlockReference.read, ()));
+        vm.recordLogs();
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.read();
+
+        assertTrue(ok);
+        _assertReading(reading, MID, 0);
+        assertEq(ref.reenterResult(), abi.encodeWithSelector(BlockReference.Reentrancy.selector));
+        assertEq(vm.getRecordedLogs().length, 1);
+    }
+
+    /// @dev Nor can a maker named in a wake: its sale fills, its call back fails, and the one reading
+    /// stored is taken after all the sales.
+    function test_noWriter_aMakerCalledDuringTheWakeCannotStore() public {
+        (address[] memory list, MockVenue[] memory venues) = _makers(2);
+        venues[0].setReentry(
+            address(blockRef), abi.encodeCall(BlockReference.wakeAndRead, (list, true, WAKE_AMOUNT, WAKE_OUT))
+        );
+        vm.recordLogs();
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+
+        assertTrue(ok);
+        _assertReading(reading, MID, 3);
+        assertEq(venues[0].reenterResult(), abi.encodeWithSelector(BlockReference.Reentrancy.selector));
+        assertEq(ref.reads(), 1);
+    }
+
+    function test_noWriter_theSaleEntryPointIsOnlyForItself() public {
+        vm.expectRevert(MakerWake.OnlySelf.selector);
+        vm.prank(keeper);
+        blockRef.sellToVenue(keeper, address(1), address(weth), address(usdc), 1, 0);
+    }
+
+    //-----------------------//
+    // As a price reference  //
+    //-----------------------//
+
+    function test_tryRead_isTheBlocksReadingInTheReferencesTypes() public {
+        assertEq(blockRef.base(), address(weth));
+        assertEq(blockRef.quote(), address(usdc));
+
+        (bool ok, IPriceReference.Reading memory reading) = blockRef.tryRead();
+        assertTrue(ok);
+        assertEq(reading.mid, MID);
+        assertEq(reading.bestBid, MID - MID / 10_000);
+        assertEq(reading.bestAsk, MID + MID / 10_000);
+        assertEq(reading.venuesUsed, 5);
+
+        // The same reading `read` serves, and the reference read once for both.
+        ref.setMid(MID * 2);
+        (, BlockReference.BlockReading memory stored) = blockRef.read();
+        _assertReading(stored, MID, 0);
+        (, reading) = blockRef.tryRead();
+        assertEq(reading.mid, MID);
+        assertEq(reading.bestBid, MID - MID / 10_000);
+        assertEq(ref.reads(), 1);
+    }
+
+    /// @dev A quote for an exact size is the reference's, read now: the stored reading neither
+    /// answers it nor changes for it.
+    function test_tryReadWithQuote_readsTheReferenceAgainAndStoresNothing() public {
+        blockRef.read();
+        ref.setMid(MID * 2);
+
+        (bool ok, IPriceReference.Reading memory reading,) = blockRef.tryReadWithQuote(address(weth), 1 ether);
+        assertTrue(ok);
+        assertEq(reading.mid, MID * 2);
+        assertEq(ref.reads(), 2);
+        (, BlockReference.BlockReading memory stored) = blockRef.stored();
+        assertEq(stored.mid, MID);
+    }
+
+    //-------------------//
+    // A second consumer //
+    //-------------------//
+
+    function test_secondConsumer_revertsWithoutAReading() public {
+        ReadingGate gate = new ReadingGate(blockRef);
+        ref.setAvailable(false);
+        vm.expectRevert(ReadingGate.NoReading.selector);
+        gate.act();
+    }
+
+    /// @dev A keeper wakes the makers; a different contract, later in the block, acts on that
+    /// reading without reading the reference again.
+    function test_secondConsumer_usesTheReadingAWakeStored() public {
+        ReadingGate gate = new ReadingGate(blockRef);
+        (address[] memory list,) = _makers(3);
+        vm.prank(keeper);
+        blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+        ref.setMid(MID * 2);
+
+        vm.expectEmit(address(gate));
+        emit Acted(MID, 5, 7);
+        assertEq(gate.act(), MID);
+        assertEq(ref.reads(), 1);
+
+        // The next block is read again.
+        vm.roll(block.number + 1);
+        assertEq(gate.act(), MID * 2);
+        assertEq(ref.reads(), 2);
+    }
+}
