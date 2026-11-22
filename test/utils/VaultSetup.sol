@@ -42,10 +42,12 @@ abstract contract VaultSetup is Test, Deployers {
     uint8 internal constant MIN_SWAP_QUOTES = 2;
     int24 internal constant HALF_WIDTH = 600;
 
-    /// @dev What the next vault is deployed with. `_useWidePoolBound` changes them.
+    /// @dev What the next vault is deployed with. `_useWidePoolBound` changes the first three.
     uint24 internal fee = FEE;
     uint16 internal poolDeviationCeilingBps = POOL_DEVIATION_CEILING_BPS;
     uint16 internal insideMarginBps = INSIDE_MARGIN_BPS;
+    uint32 internal minRebalanceInterval;
+    uint16 internal swapLossCeilingBps = SWAP_LOSS_CEILING_BPS;
 
     CuratedVaultHook internal hook;
     MockReference internal ref;
@@ -93,11 +95,12 @@ abstract contract VaultSetup is Test, Deployers {
             curatorDelay: CURATOR_DELAY,
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: MAX_REBALANCES_PER_BLOCK,
+            minRebalanceInterval: minRebalanceInterval,
             deviationCeilingBps: DEVIATION_CEILING_BPS,
             poolDeviationCeilingBps: poolDeviationCeilingBps,
             insideMarginBps: insideMarginBps,
             shortfallCeilingBps: SHORTFALL_CEILING_BPS,
-            swapLossCeilingBps: SWAP_LOSS_CEILING_BPS,
+            swapLossCeilingBps: swapLossCeilingBps,
             minSwapQuotes: MIN_SWAP_QUOTES
         });
         deployed = new CuratedVaultHook{salt: _mineSalt(params)}(params);

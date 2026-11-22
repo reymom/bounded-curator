@@ -30,8 +30,9 @@ import {RebalanceLib} from "./libraries/RebalanceLib.sol";
 /// - Withdrawals are in kind, pro rata, and need no signature, no reference and no curator. The hook
 ///   has no remove-liquidity callback.
 /// - No reference in this block means no rebalance: the position stays where it is.
-/// - The minimum range width, the number of rebalances per block and the largest distances from the
-///   reference are fixed at deployment, and so is the reference. A signed intent can only be stricter.
+/// - The minimum range width, the number of rebalances per block, the least time between two
+///   rebalances and the largest distances from the reference are fixed at deployment, and so is the
+///   reference. A signed intent can only be stricter.
 /// - An intent may swap part of the inventory between removing and re-adding liquidity. The swap
 ///   goes to the venue behind the reference that quotes the exact size best, or to the next best
 ///   when that one does not fill, never to this pool, and must deliver the filling venue's quote
@@ -58,6 +59,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     /// able to take over. Depositors who do not want the new one have that long to withdraw.
     /// @param minRangeWidth Smallest `tickUpper - tickLower` a position may have.
     /// @param maxRebalancesPerBlock Largest number of rebalances executed in one block.
+    /// @param minRebalanceInterval Least number of seconds between two executed rebalances, zero for
+    /// none. With `swapLossCeilingBps` it bounds what the curator's key can make the vault give up
+    /// in swaps per day.
     /// @param deviationCeilingBps Largest distance between a new range's centre and the reference.
     /// @param poolDeviationCeilingBps Largest distance between the pool's price and the reference at
     /// which a rebalance executes, whatever range it asks for. No larger than the pool's fee: a
@@ -82,6 +86,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         uint32 curatorDelay;
         int24 minRangeWidth;
         uint32 maxRebalancesPerBlock;
+        uint32 minRebalanceInterval;
         uint16 deviationCeilingBps;
         uint16 poolDeviationCeilingBps;
         uint16 insideMarginBps;
@@ -121,6 +126,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     uint32 public immutable curatorDelay;
     int24 public immutable minRangeWidth;
     uint32 public immutable maxRebalancesPerBlock;
+    uint32 public immutable minRebalanceInterval;
     uint16 public immutable deviationCeilingBps;
     uint16 public immutable poolDeviationCeilingBps;
     uint16 public immutable insideMarginBps;
@@ -145,6 +151,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     bool public initialized;
     uint64 internal _lastRebalanceBlock;
     uint32 internal _rebalancesInBlock;
+    uint64 internal _lastRebalanceTime;
     /// @notice The block in which `Refused` was last emitted for an intent.
     mapping(bytes32 intentHash => uint256) public lastRefusedBlock;
     /// @notice The most shares that can exist after a deposit; zero means no cap. A guarded launch:
@@ -288,6 +295,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         poolId = PoolKey(p.currency0, p.currency1, p.fee, p.tickSpacing, this).toId();
         minRangeWidth = p.minRangeWidth;
         maxRebalancesPerBlock = p.maxRebalancesPerBlock;
+        minRebalanceInterval = p.minRebalanceInterval;
         deviationCeilingBps = p.deviationCeilingBps;
         poolDeviationCeilingBps = p.poolDeviationCeilingBps;
         insideMarginBps = p.insideMarginBps;
@@ -508,8 +516,9 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     /// @notice Executes a curator intent, or records why it was refused without reverting.
     /// @dev Still reverts for anything that is not the curator's current intent (signature, nonce),
     /// and for what is wrong with it before the reference is read (expired, an invalid or too
-    /// narrow range, a swap larger than the inventory, the block's rebalances used up). The record
-    /// holds what the reference, the pool and the venues said in a block, once per intent and block.
+    /// narrow range, a swap larger than the inventory, the block's rebalances used up, too soon after
+    /// the last one). The record holds what the reference, the pool and the venues said in a block,
+    /// once per intent and block.
     function tryRebalance(RebalanceIntent calldata intent, bytes calldata signature)
         external
         nonReentrant
@@ -550,7 +559,10 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         if (!RebalanceLib.isValidSignature(curator, intentHash, signature)) revert InvalidSignature();
         if (intent.nonce != nonce) revert InvalidNonce(nonce);
 
-        if (_lastRebalanceBlock == block.number && _rebalancesInBlock >= maxRebalancesPerBlock) {
+        if (
+            (_lastRebalanceBlock == block.number && _rebalancesInBlock >= maxRebalancesPerBlock)
+                || (_lastRebalanceTime != 0 && block.timestamp < uint256(_lastRebalanceTime) + minRebalanceInterval)
+        ) {
             result.refusal = Refusal.RateLimited;
         } else {
             RebalanceLib.PoolState memory pool;
@@ -612,6 +624,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
         } else {
             _lastRebalanceBlock = uint64(block.number);
             _rebalancesInBlock = 1;
+            _lastRebalanceTime = uint64(block.timestamp);
         }
 
         poolManager.unlock(abi.encode(PositionLib.Action.Remove, ""));

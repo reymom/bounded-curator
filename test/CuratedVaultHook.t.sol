@@ -787,6 +787,82 @@ contract CuratedVaultHookTest is VaultSetup {
         assertEq(hook.nonce(), 2);
     }
 
+    /// @dev A vault like the one in `setUp` with rebalances at least `interval` apart, seeded.
+    function _deployWithInterval(uint32 interval) internal {
+        // Mining the hook's salt costs more gas than one test is given.
+        vm.pauseGasMetering();
+        minRebalanceInterval = interval;
+        _deployVault(false);
+        vm.resumeGasMetering();
+        _seed(alice);
+    }
+
+    function test_caps_rebalanceInterval() public {
+        _deployWithInterval(4 hours);
+        assertEq(hook.minRebalanceInterval(), 4 hours);
+
+        // Refused after the reference was read: not an executed rebalance, no interval to wait.
+        ref.setAvailable(false);
+        ICuratedVault.RebalanceIntent memory first = _intent(_refTick(MID), 300);
+        (bool executed,) = hook.tryRebalance(first, _sign(first));
+        assertFalse(executed);
+        ref.setAvailable(true);
+        vm.roll(block.number + 1);
+        hook.rebalance(first, _sign(first));
+
+        // A block later and a second short of the interval: refused before the reference is read,
+        // on both paths.
+        vm.roll(block.number + 1);
+        skip(4 hours - 1);
+        ICuratedVault.RebalanceIntent memory second = _intent(_refTick(MID), 200);
+        bytes memory signature = _sign(second);
+        _expectRefusal(ICuratedVault.Refusal.RateLimited);
+        hook.rebalance(second, signature);
+        _expectRefusal(ICuratedVault.Refusal.RateLimited);
+        hook.tryRebalance(second, signature);
+        assertEq(ref.reads(), 2);
+
+        // The interval counts from the last executed rebalance, not from the refusals.
+        skip(1);
+        hook.rebalance(second, signature);
+        assertEq(hook.nonce(), 2);
+        assertEq(hook.tickLower(), _refTick(MID) - 200);
+    }
+
+    function test_caps_rebalanceIntervalAlsoHoldsWithinTheBlock() public {
+        _deployWithInterval(4 hours);
+        ICuratedVault.RebalanceIntent memory first = _intent(_refTick(MID), 300);
+        hook.rebalance(first, _sign(first));
+
+        // Refused in the same block, and in the blocks after it until the interval is over.
+        ICuratedVault.RebalanceIntent memory second = _intent(_refTick(MID), 200);
+        bytes memory signature = _sign(second);
+        _expectRefusal(ICuratedVault.Refusal.RateLimited);
+        hook.rebalance(second, signature);
+        vm.roll(block.number + 1);
+        skip(12);
+        _expectRefusal(ICuratedVault.Refusal.RateLimited);
+        hook.rebalance(second, signature);
+        assertEq(hook.nonce(), 1);
+    }
+
+    /// @dev Zero is no interval: one rebalance per block, with no time between blocks, as before.
+    function test_caps_zeroIntervalLeavesOnlyThePerBlockLimit() public {
+        _deployWithInterval(0);
+        assertEq(hook.minRebalanceInterval(), 0);
+        for (uint256 i; i < 3; ++i) {
+            ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+            hook.rebalance(intent, _sign(intent));
+
+            ICuratedVault.RebalanceIntent memory again = _intent(_refTick(MID), 200);
+            bytes memory signature = _sign(again);
+            _expectRefusal(ICuratedVault.Refusal.RateLimited);
+            hook.rebalance(again, signature);
+            vm.roll(block.number + 1);
+        }
+        assertEq(hook.nonce(), 3);
+    }
+
     function test_constructor_rejectsInvalidDeployments() public {
         // Mining a salt for each deployment below costs more gas than one test is given.
         vm.pauseGasMetering();
@@ -802,6 +878,7 @@ contract CuratedVaultHookTest is VaultSetup {
             curatorDelay: CURATOR_DELAY,
             minRangeWidth: MIN_RANGE_WIDTH,
             maxRebalancesPerBlock: 1,
+            minRebalanceInterval: 0,
             deviationCeilingBps: 0,
             poolDeviationCeilingBps: 5,
             insideMarginBps: 20,

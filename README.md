@@ -48,10 +48,11 @@ quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
     the curator signed, measured on the vault's own balances, and no floor may sit further below
     the reference mid than the deployment allows. The pool's price is never the benchmark and the
     vault never swaps against its own pool. When no venue fills, the whole rebalance is undone.
-  - Fixed at deployment, above any signature: minimum range width, rebalances per block, the
-    distance bounds for the range and for the pool's price, the largest shortfall a curator may
-    sign for, the largest distance of a swap's floor below the reference mid, how many venues
-    must quote a swap's size, and the reference itself with its venues and parameters.
+  - Fixed at deployment, above any signature: minimum range width, rebalances per block, the least
+    time between two rebalances, the distance bounds for the range and for the pool's price, the
+    largest shortfall a curator may sign for, the largest distance of a swap's floor below the
+    reference mid, how many venues must quote a swap's size, and the reference itself with its
+    venues and parameters.
   - Not fixed: the curator. The owner of the vault names a new one (`proposeCurator`) and it
     takes over (`appointCurator`, callable by anyone) once the deployment's `curatorDelay` has
     passed, two days in the tests and the script. Until then the old curator signs and depositors

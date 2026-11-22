@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {Vm} from "forge-std/Vm.sol";
+import {console2} from "forge-std/console2.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
@@ -47,6 +48,11 @@ contract CuratedVaultHookSwapTest is VaultSetup {
     IERC20 token1;
 
     function setUp() public {
+        _setUpVault();
+    }
+
+    /// @dev A vault with the parameters set for the next one, its venue, and alice's first deposit.
+    function _setUpVault() internal {
         _deployVault(false);
         token0 = IERC20(Currency.unwrap(currency0));
         token1 = IERC20(Currency.unwrap(currency1));
@@ -517,5 +523,81 @@ contract CuratedVaultHookSwapTest is VaultSetup {
             )
         );
         assertEq(hook.hashIntent(intent), keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash)));
+    }
+
+    //-------------------------//
+    // A day with a public key //
+    //-------------------------//
+
+    /// @dev What the vault holds, valued at the reference mid in currency0.
+    function _valueAtMid() internal view returns (uint256) {
+        (uint256 total0, uint256 total1) = hook.totalAssets();
+        return total0 + RebalanceLib.valueAtMid(total1, MID, true);
+    }
+
+    /// @dev The curator's key is public. Whoever holds it signs, in every block of a day, an intent
+    /// that sells all the vault holds of whichever token is worth more at the reference, with the
+    /// largest shortfall the deployment allows. The venue quotes as deep as the deployment lets a
+    /// floor sit below the reference mid and pays exactly the floor. Every attempt that does not
+    /// execute must be refused for the rate limit.
+    /// @return lossHundredthsBps What the vault's value at the reference mid lost, in hundredths of
+    /// a basis point.
+    function _dayWithAPublicKey(uint32 interval, uint16 lossCeilingBps) internal returns (uint256 lossHundredthsBps) {
+        // Mining the hook's salt, and a day of blocks, cost more gas than one test is given.
+        vm.pauseGasMetering();
+        (minRebalanceInterval, swapLossCeilingBps) = (interval, lossCeilingBps);
+        _setUpVault();
+        // The quote whose floor, less the shortfall ceiling, is the lowest the loss ceiling allows,
+        // two units of price on the venue's side of it so that rounding does not refuse it.
+        venue.setPrices(
+            MID * (10_000 - lossCeilingBps) / (10_000 - SHORTFALL_CEILING_BPS) + 2,
+            MID * (10_000 - SHORTFALL_CEILING_BPS) / (10_000 - lossCeilingBps) - 2
+        );
+        venue.setPayFloor(true);
+
+        uint256 before = _valueAtMid();
+        uint256 executed;
+        bytes memory rateLimited =
+            abi.encodeWithSelector(CuratedVaultHook.RebalanceRefused.selector, ICuratedVault.Refusal.RateLimited);
+        for (uint256 end = block.timestamp + 1 days; block.timestamp < end; skip(12)) {
+            ICuratedVault.RebalanceIntent memory intent = _intent(_refTick(MID), 300);
+            (uint256 total0, uint256 total1) = hook.totalAssets();
+            intent.swapZeroForOne = total0 > RebalanceLib.valueAtMid(total1, MID, true);
+            intent.swapAmountIn = intent.swapZeroForOne ? total0 : total1;
+            intent.maxShortfallBps = SHORTFALL_CEILING_BPS;
+            try hook.rebalance(intent, _sign(intent)) {
+                ++executed;
+            } catch (bytes memory reason) {
+                assertEq(reason, rateLimited, "refused for something other than the rate limit");
+            }
+            vm.roll(block.number + 1);
+        }
+        vm.resumeGasMetering();
+
+        uint256 allowed = (1 days + interval - 1) / interval;
+        assertEq(executed, allowed, "executed rebalances");
+        uint256 lost = before - _valueAtMid();
+        assertLe(lost * 10_000, allowed * lossCeilingBps * before, "lost more than the bound");
+        lossHundredthsBps = lost * 1_000_000 / before;
+        console2.log(
+            "interval (h), loss ceiling (bps), rebalances executed:", interval / 1 hours, lossCeilingBps, executed
+        );
+        console2.log("value lost (1/100 bp), bound (1/100 bp):", lossHundredthsBps, allowed * lossCeilingBps * 100);
+    }
+
+    function test_publicKey_dayAt4HoursAnd30Bps() public {
+        _dayWithAPublicKey(4 hours, 30);
+    }
+
+    function test_publicKey_dayAt6HoursAnd30Bps() public {
+        _dayWithAPublicKey(6 hours, 30);
+    }
+
+    function test_publicKey_dayAt4HoursAnd20Bps() public {
+        _dayWithAPublicKey(4 hours, 20);
+    }
+
+    function test_publicKey_dayAt6HoursAnd20Bps() public {
+        _dayWithAPublicKey(6 hours, 20);
     }
 }

@@ -107,6 +107,14 @@ contract MockVenue is IPropAMM {
         swapReverts = swapReverts_;
     }
 
+    /// @notice Whether a swap delivers exactly the caller's `minAmountOut`, whatever it quoted: the
+    /// most a venue can keep from a vault that holds it to that floor.
+    bool public payFloor;
+
+    function setPayFloor(bool payFloor_) external {
+        payFloor = payFloor_;
+    }
+
     /// @dev During the next swaps, call `target` with `data` and keep what comes back.
     function setReentry(address target, bytes calldata data) external {
         reenterTarget = target;
@@ -121,8 +129,9 @@ contract MockVenue is IPropAMM {
     }
 
     /// @dev Pays from its own balance of `tokenOut`. Reports the full quote whatever it delivers,
-    /// and ignores `minAmountOut`: a venue that under-delivers does not police itself.
-    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256, address recipient, uint256)
+    /// and ignores `minAmountOut` unless told to pay exactly that: a venue that under-delivers does
+    /// not police itself.
+    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minAmountOut, address recipient, uint256)
         external
         returns (uint256 amountOut)
     {
@@ -131,6 +140,6 @@ contract MockVenue is IPropAMM {
             (, reenterResult) = reenterTarget.call(reenterData);
         }
         amountOut = tokenIn == base ? amountIn * bid / 1e18 : amountIn * 1e18 / ask;
-        MockToken(tokenOut).transfer(recipient, amountOut * deliverBps / 10_000);
+        MockToken(tokenOut).transfer(recipient, payFloor ? minAmountOut : amountOut * deliverBps / 10_000);
     }
 }
