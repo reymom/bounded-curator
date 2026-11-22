@@ -14,7 +14,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 
+import {BlockReference} from "../BlockReference.sol";
 import {CuratedVaultHook} from "../CuratedVaultHook.sol";
+import {RecenteringVaultHook} from "../RecenteringVaultHook.sol";
 import {ICuratedVault} from "../interfaces/ICuratedVault.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
 import {ReferencePrice} from "../libraries/ReferencePrice.sol";
@@ -41,7 +43,9 @@ import {MakerWake} from "./MakerWake.sol";
 /// having the rebalance execute now.
 ///
 /// The `wake` variants first sell a small amount to each maker the caller names (see `MakerWake`),
-/// so the reference the vault reads forms in this transaction.
+/// so the reference the vault reads forms in this transaction. `wakeAndRecenter` does the same for
+/// the `recenter` of a `RecenteringVaultHook`, with the sales going through the vault's
+/// `BlockReference`, so the vault, the trade and the record all use the one reading they woke.
 /// @dev Bound to one vault at deployment. Holds no tokens between calls. The caller approves this
 /// contract for the token it may have to sell.
 contract RebalanceHelper is IUnlockCallback, MakerWake {
@@ -152,10 +156,54 @@ contract RebalanceHelper is IUnlockCallback, MakerWake {
         vault.rebalance(intent, signature);
     }
 
+    /// @notice Recentres a `RecenteringVaultHook` in one transaction: the sales of `wake` through the
+    /// vault's block reference, which stores the reading they wake; the trade of
+    /// `tradeBackAndRebalance` towards that reading; then the vault's `recenter`.
+    /// @dev For a vault whose reference is a `BlockReference`; on any other it reverts. When the
+    /// block already has a reading nothing is sold, and the trade and the vault use that reading.
+    /// The caller pays the sales and the trade and receives what they pay. When the vault refuses,
+    /// everything reverts.
+    /// @return wokenMask Bit i is set when the sale to `wake.venues[i]` filled.
+    function wakeAndRecenter(Wake calldata wake, uint256 targetDeviationBps, uint256 maxAmount0In, uint256 maxAmount1In)
+        external
+        returns (uint256 wokenMask, bool zeroForOne, uint256 amountIn, uint256 amountOut)
+    {
+        BlockReference blockReference = BlockReference(address(priceReference));
+        (bool stored,) = blockReference.stored();
+        if (!stored && wake.venues.length != 0) wokenMask = _wakeThrough(blockReference, wake);
+        (zeroForOne, amountIn, amountOut) = _tradeBack(targetDeviationBps, maxAmount0In, maxAmount1In);
+        RecenteringVaultHook(address(vault)).recenter();
+    }
+
     function _wake(Wake calldata wake) internal returns (uint256 wokenMask) {
         if (wake.venues.length == 0) return 0;
         (address tokenIn, address tokenOut) = wake.sellBase ? (base, quote) : (quote, base);
         wokenMask = _wake(wake.venues, tokenIn, tokenOut, wake.amount, wake.minAmountOut);
+        emit Woken(msg.sender, wokenMask);
+    }
+
+    /// @dev The block reference sells from its own caller, so the sales' tokens pass through this
+    /// contract: taken from the caller first, and what was not sold handed back with what the makers
+    /// paid.
+    function _wakeThrough(BlockReference blockReference, Wake calldata wake) internal returns (uint256 wokenMask) {
+        (IERC20 tokenIn, IERC20 tokenOut) =
+            wake.sellBase ? (IERC20(base), IERC20(quote)) : (IERC20(quote), IERC20(base));
+        uint256 inBefore = tokenIn.balanceOf(address(this));
+        uint256 outBefore = tokenOut.balanceOf(address(this));
+        uint256 total = wake.amount * wake.venues.length;
+        tokenIn.safeTransferFrom(msg.sender, address(this), total);
+        tokenIn.forceApprove(address(blockReference), total);
+        (, BlockReference.BlockReading memory reading) =
+            blockReference.wakeAndRead(wake.venues, wake.sellBase, wake.amount, wake.minAmountOut);
+        wokenMask = reading.wokenMask;
+
+        uint256 unsold = tokenIn.balanceOf(address(this)) - inBefore;
+        if (unsold != 0) {
+            tokenIn.forceApprove(address(blockReference), 0);
+            tokenIn.safeTransfer(msg.sender, unsold);
+        }
+        uint256 paid = tokenOut.balanceOf(address(this)) - outBefore;
+        if (paid != 0) tokenOut.safeTransfer(msg.sender, paid);
         emit Woken(msg.sender, wokenMask);
     }
 

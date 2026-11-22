@@ -18,16 +18,22 @@ import {RecenteringVaultHook} from "../src/RecenteringVaultHook.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
 import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
 import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
+import {RebalanceHelper} from "../src/periphery/RebalanceHelper.sol";
 import {MockVenue} from "./mocks/MockVenue.sol";
 import {VaultSetup} from "./utils/VaultSetup.sol";
 
 /// @notice The recentering vault on a local PoolManager, next to a base vault on the same tokens and
-/// mock reference: `recenter` and its checks, and the curator path through the block reference.
+/// mock reference: `recenter` and its checks, the curator path through the block reference, and the
+/// helper's one-transaction recentre.
 contract RecenteringVaultHookTest is VaultSetup {
     using StateLibrary for IPoolManager;
 
     int24 constant RECENTER_HALF_WIDTH = 300;
     int24 constant RECENTER_MIN_DRIFT = 150;
+    uint256 constant MAX_IN = 1e30;
+    uint256 constant WAKE_AMOUNT = 0.0001 ether;
+    /// @dev What one honest maker pays for a wake sale at its bid, one bp under MID.
+    uint256 constant WAKE_OUT = WAKE_AMOUNT * (MID - MID / 10_000) / 1e18;
 
     event Recentered(
         address indexed caller,
@@ -39,12 +45,18 @@ contract RecenteringVaultHookTest is VaultSetup {
         uint160 poolSqrtPriceX96,
         uint128 liquidity
     );
+    event ReadingStored(
+        uint256 indexed blockNumber, address indexed caller, uint256 mid, uint256 venuesUsed, uint256 wokenMask
+    );
+
     CuratedVaultHook baseHook;
     PoolKey basePoolKey;
     RecenteringVaultHook vault;
     BlockReference blockRef;
+    RebalanceHelper helper;
     IERC20 token0;
     IERC20 token1;
+    address keeper = bob;
     address stranger = makeAddr("stranger");
 
     function setUp() public {
@@ -70,11 +82,14 @@ contract RecenteringVaultHookTest is VaultSetup {
         vault.initializePool(vault.referenceSqrtPriceX96(MID), centre - HALF_WIDTH, centre + HALF_WIDTH);
         _useVariant();
 
+        helper = new RebalanceHelper(vault);
         address[3] memory accounts = [alice, bob, stranger];
         for (uint256 i; i < accounts.length; ++i) {
             vm.startPrank(accounts[i]);
             token0.approve(address(vault), type(uint256).max);
             token1.approve(address(vault), type(uint256).max);
+            token0.approve(address(helper), type(uint256).max);
+            token1.approve(address(helper), type(uint256).max);
             vm.stopPrank();
         }
         _seed(alice);
@@ -159,6 +174,22 @@ contract RecenteringVaultHookTest is VaultSetup {
 
     function _refused(ICuratedVault.Refusal reason) internal pure returns (bytes memory) {
         return abi.encodeWithSelector(CuratedVaultHook.RebalanceRefused.selector, reason);
+    }
+
+    function _makers(uint256 n) internal returns (RebalanceHelper.Wake memory wake, MockVenue[] memory venues) {
+        venues = new MockVenue[](n);
+        address[] memory list = new address[](n);
+        for (uint256 i; i < n; ++i) {
+            venues[i] = new MockVenue(address(token1), MID - MID / 10_000, MID + MID / 10_000);
+            token0.transfer(address(venues[i]), 1_000_000e6);
+            token1.transfer(address(venues[i]), 1_000 ether);
+            list[i] = address(venues[i]);
+        }
+        wake = RebalanceHelper.Wake({venues: list, sellBase: true, amount: WAKE_AMOUNT, minAmountOut: WAKE_OUT});
+    }
+
+    function _balances(address account) internal view returns (uint256, uint256) {
+        return (token0.balanceOf(account), token1.balanceOf(account));
     }
 
     //-------------//
@@ -533,5 +564,117 @@ contract RecenteringVaultHookTest is VaultSetup {
         vault.recenter();
         assertEq(vault.tickLower(), lower);
         assertEq(ref.reads(), 1);
+    }
+
+    //---------------------------------//
+    // The keeper's one transaction    //
+    //---------------------------------//
+
+    /// @dev The market moved and the pool rests 8 bps off it. One call wakes three makers through
+    /// the block reference, trades the pool to the reading they woke, and recentres: the reference
+    /// is read once for all of it.
+    function test_wakeAndRecenter_oneTransaction_oneRead() public {
+        (RebalanceHelper.Wake memory wake,) = _makers(3);
+        uint256 mid = _midAtTick(_refTick(MID) + 400);
+        ref.setMid(mid);
+        _movePoolTo(uint160(uint256(vault.referenceSqrtPriceX96(mid)) * (2e6 + 790) / 2e6));
+        (int24 lower, int24 upper) = _expectedRange(mid);
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        vm.expectEmit(address(blockRef));
+        emit ReadingStored(block.number, address(helper), mid, 5, 7);
+        vm.prank(keeper);
+        (uint256 woken, bool zeroForOne, uint256 amountIn, uint256 amountOut) =
+            helper.wakeAndRecenter(wake, 0, MAX_IN, MAX_IN);
+
+        assertEq(woken, 7);
+        assertEq(vault.tickLower(), lower);
+        assertEq(vault.tickUpper(), upper);
+        assertEq(_poolSqrt(), vault.referenceSqrtPriceX96(mid));
+        assertEq(ref.reads(), 1);
+
+        // The keeper paid the three sales and the trade, and received what they paid.
+        assertTrue(zeroForOne);
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(after0 + amountIn - 3 * WAKE_OUT, before0);
+        assertEq(after1 + 3 * WAKE_AMOUNT - amountOut, before1);
+        assertEq(token0.balanceOf(address(helper)), 0);
+        assertEq(token1.balanceOf(address(helper)), 0);
+        assertEq(token1.allowance(address(helper), address(blockRef)), 0);
+    }
+
+    /// @dev A maker that fails is skipped; what was not sold goes back to the keeper.
+    function test_wakeAndRecenter_aFailingMakerIsSkipped_unsoldReturned() public {
+        (RebalanceHelper.Wake memory wake, MockVenue[] memory venues) = _makers(3);
+        venues[2].setSwapReverts(true);
+        _moveMarket(400);
+        (, uint256 before1) = _balances(keeper);
+
+        vm.prank(keeper);
+        (uint256 woken,, uint256 amountIn,) = helper.wakeAndRecenter(wake, 0, MAX_IN, MAX_IN);
+
+        assertEq(woken, 3);
+        assertEq(amountIn, 0);
+        (, uint256 after1) = _balances(keeper);
+        assertEq(before1 - after1, 2 * WAKE_AMOUNT);
+        assertEq(token1.balanceOf(address(helper)), 0);
+        assertEq(token1.allowance(address(helper), address(blockRef)), 0);
+    }
+
+    /// @dev The block has a reading already: nothing is sold, and the recentre uses it.
+    function test_wakeAndRecenter_readingAlreadyStored_sellsNothing() public {
+        (RebalanceHelper.Wake memory wake,) = _makers(3);
+        _moveMarket(400);
+        blockRef.read();
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        vm.prank(keeper);
+        (uint256 woken,,,) = helper.wakeAndRecenter(wake, 0, MAX_IN, MAX_IN);
+
+        assertEq(woken, 0);
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(after0, before0);
+        assertEq(after1, before1);
+        assertEq(ref.reads(), 1);
+    }
+
+    /// @dev When the vault refuses, the sales and the trade are undone with it.
+    function test_wakeAndRecenter_refused_everythingUndone() public {
+        (RebalanceHelper.Wake memory wake,) = _makers(3);
+        ref.setMid(_midAtTick(_refTick(MID) + 100));
+        uint160 sqrtBefore = _poolSqrt();
+        (uint256 before0, uint256 before1) = _balances(keeper);
+
+        vm.expectPartialRevert(RecenteringVaultHook.RecenterNotDue.selector);
+        vm.prank(keeper);
+        helper.wakeAndRecenter(wake, 0, MAX_IN, MAX_IN);
+
+        (uint256 after0, uint256 after1) = _balances(keeper);
+        assertEq(after0, before0);
+        assertEq(after1, before1);
+        assertEq(_poolSqrt(), sqrtBefore);
+        (bool stored,) = blockRef.stored();
+        assertFalse(stored);
+    }
+
+    /// @dev No makers named: a plain read, the trade and the recentre.
+    function test_wakeAndRecenter_noMakers_plainRead() public {
+        RebalanceHelper.Wake memory wake;
+        _moveMarket(400);
+        vm.prank(keeper);
+        (uint256 woken,,,) = helper.wakeAndRecenter(wake, 0, MAX_IN, MAX_IN);
+        assertEq(woken, 0);
+        (, BlockReference.BlockReading memory reading) = blockRef.stored();
+        assertEq(reading.wokenMask, 0);
+        assertEq(vault.tickUpper() - vault.tickLower(), 2 * RECENTER_HALF_WIDTH);
+    }
+
+    /// @dev The base vault has no block reference and no `recenter`.
+    function test_wakeAndRecenter_onTheBaseVault_reverts() public {
+        RebalanceHelper baseHelper = new RebalanceHelper(baseHook);
+        RebalanceHelper.Wake memory wake;
+        vm.expectRevert();
+        vm.prank(keeper);
+        baseHelper.wakeAndRecenter(wake, 0, MAX_IN, MAX_IN);
     }
 }
