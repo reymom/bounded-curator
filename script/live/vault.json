@@ -1,0 +1,8 @@
+{
+  "CuratedVaultHook": "0x21d478D40e5DF9b22AEf0559F82eA0F5f6c66800",
+  "RebalanceHelper": "0xf89cBe92A34efbAaE3855e76d609b845AA7C90Ba",
+  "PropAmmReference": "0x034e11d2edE32c789AD6BB6Bc325700f67AfD3cb",
+  "poolId": "0x44bff8629c90c051ceb7cc3f35bb812f359577418d3f613f879960a0d0ff4b89",
+  "shareCap": 122988239405100,
+  "chainId": 1
+}

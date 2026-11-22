@@ -1,0 +1,4 @@
+2026-11-22T13:32:56.492628Z  INFO keeper: starting keeper=0x8dB6f549d141271e8c328836863ED4f94C34Ce9F vault=0x21d478D40e5DF9b22AEf0559F82eA0F5f6c66800 chain_id=1 route=Titan pending=0
+2026-11-22T13:32:56.493006Z  INFO keeper: API up listen=127.0.0.1:8787
+2026-11-22T13:33:32.293376Z  INFO keeper::api: accepted intent=0x803c3b1eff2ab86faced1fd4f4a58909d80616442724cc7d861cfab8d1cf0b58 nonce=0 deadline=1795358006 via="wakeTradeBack"
+2026-11-22T13:33:51.508693Z  INFO keeper::keeper: executed intent=0x803c3b1eff2ab86faced1fd4f4a58909d80616442724cc7d861cfab8d1cf0b58 tx=0x6dc190d8ecf58822aaaf467a938a35c8887e311b6490cb7f8a9704174be23008 block=26470982 attempts=2 gas_used=2491978 gas_price=426790149
