@@ -6,8 +6,10 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
 import {Deploy} from "../script/Deploy.s.sol";
+import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
+import {RecenteringVaultHook} from "../src/RecenteringVaultHook.sol";
 import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
 import {TitanFixture} from "./utils/TitanFixture.sol";
 
@@ -50,6 +52,34 @@ contract DeployForkTest is TitanFixture {
         (bool ok, IPriceReference.Reading memory reading) = priceReference.tryRead();
         assertTrue(ok);
         assertEq(reading.venuesUsed, 5);
+    }
+
+    /// @dev The variant: a recentering vault over a block reference of the same reference, at an
+    /// address with the same two permissions.
+    function test_fork_deployVariant_recenteringVaultOverABlockReference() public {
+        (PropAmmReference priceReference, CuratedVaultHook hook) =
+            script.deployVariant(address(script), Deploy.Variant({recenter: true, halfWidth: 600, minDrift: 300}));
+        RecenteringVaultHook vault = RecenteringVaultHook(address(hook));
+
+        assertEq(
+            uint160(address(hook)) & Hooks.ALL_HOOK_MASK,
+            uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG)
+        );
+        BlockReference blockReference = vault.blockReference();
+        assertEq(address(hook.priceReference()), address(blockReference));
+        assertEq(address(blockReference.priceReference()), address(priceReference));
+        assertEq(vault.recenterHalfWidth(), 600);
+        assertEq(vault.recenterMinDrift(), 300);
+        assertTrue(hook.initialized());
+
+        // On the state the next block was built on, the block reference reads the five venues, and
+        // a range just centred on Uniswap v3's price is not yet due for a recentre.
+        _applyOverrides(fixture);
+        (bool ok, BlockReference.BlockReading memory reading) = blockReference.read();
+        assertTrue(ok);
+        assertEq(reading.venuesUsed, 5);
+        vm.expectPartialRevert(RecenteringVaultHook.RecenterNotDue.selector);
+        vault.recenter();
     }
 
     function test_run_refusesAnythingButALocalChain() public {

@@ -9,8 +9,11 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
+import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
+import {RecenteringVaultHook} from "../src/RecenteringVaultHook.sol";
+import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
 
 interface IUniswapV3Slot0 {
     function slot0() external view returns (uint160 sqrtPriceX96, int24, uint16, uint16, uint16, uint8, bool);
@@ -19,7 +22,7 @@ interface IUniswapV3Slot0 {
 /// @notice Deploys the price reference, the vault hook at a mined address, and its USDC/WETH pool.
 /// See script/README.md.
 /// @dev `run` refuses any chain but 31337 unless `DEPLOY_MAINNET=true` is set. Every parameter has a
-/// default and an environment override.
+/// default and an environment override. `RECENTER=true` deploys the recentering vault instead.
 contract Deploy is Script {
     /// @dev The deterministic deployment proxy `forge script` and anvil both use for CREATE2.
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
@@ -30,8 +33,20 @@ contract Deploy is Script {
     /// is a starting price for it.
     address public constant UNISWAP_V3_USDC_WETH_005 = 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640;
 
+    /// @notice Which vault `deployVariant` deploys.
+    /// @param recenter False: the base `CuratedVaultHook`, reading the reference. True: a
+    /// `RecenteringVaultHook`, reading it through a `BlockReference`.
+    /// @param halfWidth The recentering vault's `recenterHalfWidth`, in ticks.
+    /// @param minDrift Its `recenterMinDrift`, in ticks.
+    struct Variant {
+        bool recenter;
+        int24 halfWidth;
+        int24 minDrift;
+    }
+
     error LocalChainOnly(uint256 chainId);
     error Create2Failed();
+    error BlockReferenceMismatch();
 
     function run() external returns (PropAmmReference priceReference, CuratedVaultHook hook) {
         if (block.chainid != 31337 && !vm.envOr("DEPLOY_MAINNET", false)) revert LocalChainOnly(block.chainid);
@@ -43,8 +58,25 @@ contract Deploy is Script {
 
     /// @notice The deployment itself, with `deployer` as owner of the hook. The reference has no owner;
     /// `REFERENCE` reuses one already deployed instead of deploying another. `SHARE_CAP` caps the shares.
+    /// `RECENTER=true` deploys the recentering vault, with `RECENTER_HALF_WIDTH` (default
+    /// `INIT_HALF_WIDTH`) and `RECENTER_MIN_DRIFT` (default half of it); `BLOCK_REFERENCE` reuses a
+    /// block reference of the same reference.
     /// @dev The caller of the contracts must be `deployer`: the broadcaster in `run`, this contract in a test.
     function deploy(address deployer) public returns (PropAmmReference priceReference, CuratedVaultHook hook) {
+        int24 halfWidth = int24(int256(vm.envOr("RECENTER_HALF_WIDTH", vm.envOr("INIT_HALF_WIDTH", uint256(600)))));
+        Variant memory variant = Variant({
+            recenter: vm.envOr("RECENTER", false),
+            halfWidth: halfWidth,
+            minDrift: int24(int256(vm.envOr("RECENTER_MIN_DRIFT", uint256(int256(halfWidth / 2)))))
+        });
+        return deployVariant(deployer, variant);
+    }
+
+    /// @notice `deploy`, with the vault chosen by `variant` rather than by the environment.
+    function deployVariant(address deployer, Variant memory variant)
+        public
+        returns (PropAmmReference priceReference, CuratedVaultHook hook)
+    {
         priceReference = PropAmmReference(vm.envOr("REFERENCE", address(0)));
         if (address(priceReference) == address(0)) {
             priceReference = new PropAmmReference(
@@ -60,9 +92,44 @@ contract Deploy is Script {
             );
         }
 
-        CuratedVaultHook.Params memory params = CuratedVaultHook.Params({
+        IPriceReference hookReference = priceReference;
+        if (variant.recenter) hookReference = _blockReference(priceReference);
+        CuratedVaultHook.Params memory params = _params(deployer, hookReference);
+        hook = variant.recenter ? _deployRecentering(params, variant) : _deployHook(params);
+
+        // The pool starts at Uniswap v3's price unless one is given, with the range centred on it.
+        uint160 sqrtPriceX96 = uint160(vm.envOr("INIT_SQRT_PRICE_X96", uint256(0)));
+        if (sqrtPriceX96 == 0) (sqrtPriceX96,,,,,,) = IUniswapV3Slot0(UNISWAP_V3_USDC_WETH_005).slot0();
+        int24 centre = TickMath.getTickAtSqrtPrice(sqrtPriceX96) / params.tickSpacing * params.tickSpacing;
+        int24 halfWidth = int24(int256(vm.envOr("INIT_HALF_WIDTH", uint256(600))));
+        hook.initializePool(sqrtPriceX96, centre - halfWidth, centre + halfWidth);
+        uint256 shareCap = vm.envOr("SHARE_CAP", uint256(0));
+        if (shareCap != 0) hook.setShareCap(shareCap);
+
+        console2.log("PropAmmReference:", address(priceReference));
+        if (variant.recenter) {
+            console2.log("BlockReference:", address(hookReference));
+            console2.log("recentering vault, half-width and least drift (ticks):");
+            console2.logInt(variant.halfWidth);
+            console2.logInt(variant.minDrift);
+        }
+        console2.log("CuratedVaultHook:", address(hook));
+        console2.log("pool id:");
+        console2.logBytes32(PoolId.unwrap(hook.poolId()));
+        console2.log("initial tick, range:");
+        console2.logInt(centre);
+        console2.logInt(centre - halfWidth);
+        console2.logInt(centre + halfWidth);
+    }
+
+    function _params(address deployer, IPriceReference hookReference)
+        internal
+        view
+        returns (CuratedVaultHook.Params memory)
+    {
+        return CuratedVaultHook.Params({
             poolManager: IPoolManager(POOL_MANAGER),
-            priceReference: priceReference,
+            priceReference: hookReference,
             owner: deployer,
             curator: vm.envOr("CURATOR", deployer),
             currency0: Currency.wrap(USDC),
@@ -80,25 +147,19 @@ contract Deploy is Script {
             swapLossCeilingBps: uint16(vm.envOr("SWAP_LOSS_CEILING_BPS", uint256(30))),
             minSwapQuotes: uint8(vm.envOr("MIN_SWAP_QUOTES", uint256(2)))
         });
-        hook = _deployHook(params);
+    }
 
-        // The pool starts at Uniswap v3's price unless one is given, with the range centred on it.
-        uint160 sqrtPriceX96 = uint160(vm.envOr("INIT_SQRT_PRICE_X96", uint256(0)));
-        if (sqrtPriceX96 == 0) (sqrtPriceX96,,,,,,) = IUniswapV3Slot0(UNISWAP_V3_USDC_WETH_005).slot0();
-        int24 centre = TickMath.getTickAtSqrtPrice(sqrtPriceX96) / params.tickSpacing * params.tickSpacing;
-        int24 halfWidth = int24(int256(vm.envOr("INIT_HALF_WIDTH", uint256(600))));
-        hook.initializePool(sqrtPriceX96, centre - halfWidth, centre + halfWidth);
-        uint256 shareCap = vm.envOr("SHARE_CAP", uint256(0));
-        if (shareCap != 0) hook.setShareCap(shareCap);
-
-        console2.log("PropAmmReference:", address(priceReference));
-        console2.log("CuratedVaultHook:", address(hook));
-        console2.log("pool id:");
-        console2.logBytes32(PoolId.unwrap(hook.poolId()));
-        console2.log("initial tick, range:");
-        console2.logInt(centre);
-        console2.logInt(centre - halfWidth);
-        console2.logInt(centre + halfWidth);
+    /// @dev `BLOCK_REFERENCE` when set, which must read `priceReference`; a new one otherwise, whose
+    /// reads start with enough gas for two quotes per venue at the reference's `venueGasLimit`, the
+    /// 64th each call keeps back and 200,000 for the rest (`BLOCK_REFERENCE_MIN_GAS` overrides it).
+    function _blockReference(PropAmmReference priceReference) internal returns (BlockReference blockReference) {
+        blockReference = BlockReference(vm.envOr("BLOCK_REFERENCE", address(0)));
+        if (address(blockReference) == address(0)) {
+            (,, uint32 venueGasLimit) = priceReference.config();
+            uint256 minReadGas = priceReference.venues().length * 2 * uint256(venueGasLimit) * 64 / 63 + 200_000;
+            return new BlockReference(priceReference, vm.envOr("BLOCK_REFERENCE_MIN_GAS", minReadGas));
+        }
+        if (address(blockReference.priceReference()) != address(priceReference)) revert BlockReferenceMismatch();
     }
 
     /// @dev The hook's permissions live in its address: mine a CREATE2 salt whose address carries
@@ -110,6 +171,21 @@ contract Deploy is Script {
             HookMiner.find(CREATE2_DEPLOYER, flags, type(CuratedVaultHook).creationCode, constructorArgs);
 
         (bool ok,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, type(CuratedVaultHook).creationCode, constructorArgs));
+        if (!ok || expected.code.length == 0) revert Create2Failed();
+        hook = CuratedVaultHook(expected);
+    }
+
+    /// @dev The recentering vault, at an address mined the same way.
+    function _deployRecentering(CuratedVaultHook.Params memory params, Variant memory variant)
+        internal
+        returns (CuratedVaultHook hook)
+    {
+        uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
+        bytes memory constructorArgs = abi.encode(params, variant.halfWidth, variant.minDrift);
+        bytes memory creationCode = type(RecenteringVaultHook).creationCode;
+        (address expected, bytes32 salt) = HookMiner.find(CREATE2_DEPLOYER, flags, creationCode, constructorArgs);
+
+        (bool ok,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, creationCode, constructorArgs));
         if (!ok || expected.code.length == 0) revert Create2Failed();
         hook = CuratedVaultHook(expected);
     }

@@ -46,6 +46,13 @@ comma-separated) have defaults in the script and environment overrides.
 On a plain fork the venues hold the previous block's state and refuse to quote, so a rebalance is
 refused with `NoReference` until their state is fresh; deposits, swaps and withdrawals work.
 
+`RECENTER=true` deploys the recentering vault instead: the same hook with `recenter`, reading the
+reference through a new `BlockReference` (`BLOCK_REFERENCE` reuses one; a read that may store needs
+about 3.8 million gas left with the five default venues, `BLOCK_REFERENCE_MIN_GAS` overrides it). `RECENTER_HALF_WIDTH` sets the
+half-width of the ranges it places (default `INIT_HALF_WIDTH`, 600) and `RECENTER_MIN_DRIFT` how far
+the reference must move from the range's centre first (default half the half-width). Without
+`RECENTER` the deployment is the one above.
+
 ## `curator.py`
 
 A reference curator for one vault. It keeps the range centred on the market: Binance's mid off-chain,
