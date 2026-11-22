@@ -9,14 +9,12 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
-import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {RecenteringVaultHook} from "../src/RecenteringVaultHook.sol";
 import {ICuratedVault} from "../src/interfaces/ICuratedVault.sol";
-import {IPriceReference} from "../src/interfaces/IPriceReference.sol";
 import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
 import {RebalanceHelper} from "../src/periphery/RebalanceHelper.sol";
 import {MockVenue} from "./mocks/MockVenue.sol";
@@ -101,43 +99,6 @@ contract RecenteringVaultHookTest is VaultSetup {
         minRebalanceInterval = interval;
         _setUpVaults(minDrift);
         vm.resumeGasMetering();
-    }
-
-    function _params(IPriceReference reference_, Currency currency0_, Currency currency1_)
-        internal
-        view
-        returns (CuratedVaultHook.Params memory)
-    {
-        return CuratedVaultHook.Params({
-            poolManager: manager,
-            priceReference: reference_,
-            owner: address(this),
-            curator: curator,
-            currency0: currency0_,
-            currency1: currency1_,
-            fee: fee,
-            tickSpacing: SPACING,
-            curatorDelay: CURATOR_DELAY,
-            minRangeWidth: MIN_RANGE_WIDTH,
-            maxRebalancesPerBlock: MAX_REBALANCES_PER_BLOCK,
-            minRebalanceInterval: minRebalanceInterval,
-            deviationCeilingBps: DEVIATION_CEILING_BPS,
-            poolDeviationCeilingBps: poolDeviationCeilingBps,
-            insideMarginBps: insideMarginBps,
-            shortfallCeilingBps: SHORTFALL_CEILING_BPS,
-            swapLossCeilingBps: swapLossCeilingBps,
-            minSwapQuotes: MIN_SWAP_QUOTES
-        });
-    }
-
-    function _deployRecentering(CuratedVaultHook.Params memory params, int24 halfWidth, int24 minDrift)
-        internal
-        returns (RecenteringVaultHook)
-    {
-        uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
-        bytes memory args = abi.encode(params, halfWidth, minDrift);
-        (, bytes32 salt) = HookMiner.find(address(this), flags, type(RecenteringVaultHook).creationCode, args);
-        return new RecenteringVaultHook{salt: salt}(params, halfWidth, minDrift);
     }
 
     function _useVariant() internal {

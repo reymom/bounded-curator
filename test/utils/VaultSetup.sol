@@ -16,6 +16,7 @@ import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmo
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {CuratedVaultHook} from "../../src/CuratedVaultHook.sol";
+import {RecenteringVaultHook} from "../../src/RecenteringVaultHook.sol";
 import {ICuratedVault} from "../../src/interfaces/ICuratedVault.sol";
 import {IPriceReference} from "../../src/interfaces/IPriceReference.sol";
 import {MockReference} from "../mocks/MockReference.sol";
@@ -110,6 +111,45 @@ abstract contract VaultSetup is Test, Deployers {
     function _mineSalt(CuratedVaultHook.Params memory params) internal view returns (bytes32 salt) {
         uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
         (, salt) = HookMiner.find(address(this), flags, type(CuratedVaultHook).creationCode, abi.encode(params));
+    }
+
+    /// @dev The parameters the next vault is deployed with, over `reference_`.
+    function _params(IPriceReference reference_, Currency currency0_, Currency currency1_)
+        internal
+        view
+        returns (CuratedVaultHook.Params memory)
+    {
+        return CuratedVaultHook.Params({
+            poolManager: manager,
+            priceReference: reference_,
+            owner: address(this),
+            curator: curator,
+            currency0: currency0_,
+            currency1: currency1_,
+            fee: fee,
+            tickSpacing: SPACING,
+            curatorDelay: CURATOR_DELAY,
+            minRangeWidth: MIN_RANGE_WIDTH,
+            maxRebalancesPerBlock: MAX_REBALANCES_PER_BLOCK,
+            minRebalanceInterval: minRebalanceInterval,
+            deviationCeilingBps: DEVIATION_CEILING_BPS,
+            poolDeviationCeilingBps: poolDeviationCeilingBps,
+            insideMarginBps: insideMarginBps,
+            shortfallCeilingBps: SHORTFALL_CEILING_BPS,
+            swapLossCeilingBps: swapLossCeilingBps,
+            minSwapQuotes: MIN_SWAP_QUOTES
+        });
+    }
+
+    /// @dev A recentering vault at a mined address, like `_deployHook`'s.
+    function _deployRecentering(CuratedVaultHook.Params memory params, int24 halfWidth, int24 minDrift)
+        internal
+        returns (RecenteringVaultHook)
+    {
+        uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG);
+        bytes memory args = abi.encode(params, halfWidth, minDrift);
+        (, bytes32 salt) = HookMiner.find(address(this), flags, type(RecenteringVaultHook).creationCode, args);
+        return new RecenteringVaultHook{salt: salt}(params, halfWidth, minDrift);
     }
 
     function _fund(address account) internal {
