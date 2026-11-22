@@ -35,8 +35,9 @@ import {RecenterLib} from "./libraries/RecenterLib.sol";
 ///   centre first.
 /// - The range follows this block's reading, which is the reference at the first read in the block
 ///   (see `BlockReference`). Whoever can move the makers' reference and the pool's price together
-///   can have the range placed there, as with a curator intent, now without one, and at most once per
-///   `minRebalanceInterval`.
+///   can have the range placed there, as with a curator intent, now without one, as often as the
+///   rate limit and the drift allow: once per block, once per `minRebalanceInterval` when it is set,
+///   and only after the reference has moved `recenterMinDrift` from the last range's centre.
 /// - Without a swap, a recentre after a large move leaves part of the inventory idle until a
 ///   curator intent swaps it.
 /// - It leaves the curator's nonce alone: an intent signed before a recentre still executes when
