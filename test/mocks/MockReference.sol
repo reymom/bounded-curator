@@ -27,6 +27,11 @@ contract MockReference is IPriceReference {
         mid = mid_;
     }
 
+    /// @dev The aggregation parameters a `PropAmmReference` exposes: tolerance, quorum, gas per quote.
+    function config() external pure returns (uint16, uint8, uint32) {
+        return (50, 3, 300_000);
+    }
+
     function setMid(uint256 mid_) external {
         mid = mid_;
     }
