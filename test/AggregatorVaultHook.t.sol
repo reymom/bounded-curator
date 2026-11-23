@@ -57,6 +57,7 @@ contract AggregatorVaultHookTest is AggregatorSetup {
     function test_sizes_everyContractIsUnderTheLimit() public view {
         assertLt(address(vault).code.length, 24_576, "vault");
         assertLt(address(blockRef).code.length, 24_576, "block reference");
+        assertLt(vm.getDeployedCode("AggregatorLib.sol:AggregatorLib").length, 24_576, "swap library");
     }
 
     //-----------------//
@@ -81,17 +82,17 @@ contract AggregatorVaultHookTest is AggregatorSetup {
         uint160 price = _poolPrice();
 
         vm.expectEmit(address(vault));
-        emit HookSwap(poolKey.toId(), address(swapRouter), -int256(amountIn), int256(expected), 0);
+        emit HookSwap(poolKey.toId(), address(swapRouter), -int256(amountIn), int256(_net(expected)), 100);
         BalanceDelta delta = _swap(true, amountIn);
 
         assertEq(delta.amount0(), -int256(amountIn), "swapper pays the input");
-        assertEq(delta.amount1(), int256(expected), "swapper receives the maker's quote");
+        assertEq(delta.amount1(), int256(_net(expected)), "swapper receives the maker's quote less the share");
         assertEq(swapperIn - token0.balanceOf(address(this)), amountIn);
-        assertEq(token1.balanceOf(address(this)) - swapperOut, expected);
+        assertEq(token1.balanceOf(address(this)) - swapperOut, _net(expected));
         assertEq(token0.balanceOf(address(makers[0])) - makerIn, amountIn, "maker paid");
         assertEq(makerOut - token1.balanceOf(address(makers[0])), expected, "maker delivered");
-        assertEq(token0.balanceOf(address(manager)), managerIn, "nothing left at the PoolManager");
-        assertEq(token1.balanceOf(address(manager)), managerOut);
+        assertEq(token0.balanceOf(address(manager)), managerIn, "the input is not at the PoolManager");
+        assertEq(token1.balanceOf(address(manager)) - managerOut, expected - _net(expected), "the depositors' share is");
         assertEq(_poolPrice(), price, "the curve did not trade");
         assertEq(makers[0].swaps(), 1);
         assertEq(_swapsOf(1, MAKERS), 0);
@@ -106,14 +107,14 @@ contract AggregatorVaultHookTest is AggregatorSetup {
         uint256 managerOut = token0.balanceOf(address(manager));
 
         vm.expectEmit(address(vault));
-        emit HookSwap(poolKey.toId(), address(swapRouter), int256(expected), -int256(amountIn), 0);
+        emit HookSwap(poolKey.toId(), address(swapRouter), int256(_net(expected)), -int256(amountIn), 100);
         BalanceDelta delta = _swap(false, amountIn);
 
         assertEq(delta.amount1(), -int256(amountIn));
-        assertEq(delta.amount0(), int256(expected));
-        assertEq(token0.balanceOf(address(this)) - swapperOut, expected);
+        assertEq(delta.amount0(), int256(_net(expected)));
+        assertEq(token0.balanceOf(address(this)) - swapperOut, _net(expected));
         assertEq(token1.balanceOf(address(manager)), managerIn);
-        assertEq(token0.balanceOf(address(manager)), managerOut);
+        assertEq(token0.balanceOf(address(manager)) - managerOut, expected - _net(expected));
         assertEq(makers[0].lastAmountIn(), amountIn);
     }
 

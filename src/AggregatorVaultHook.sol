@@ -26,7 +26,14 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// already on the side of that reading's mid the swap moves it towards, so it never trades through
 /// the mid. Everything else goes to the makers. See `AggregatorLib`.
 ///
+/// Depositors are paid `lpShareBps` of what the makers pay, donated to the position in the swap.
+///
 /// Only swaps of an exact input are filled. A swap that names its output reverts.
+///
+/// `getProtocolFee` opts the pool into Uniswap's protocol fee at the rate of the pool with the
+/// same currencies, fee and tick spacing and no hook. The PoolManager charges the protocol fee it
+/// holds for this pool on the part of a swap the position fills; the makers' part does not pass
+/// through the PoolManager's swap and pays none.
 ///
 /// @dev Hook permissions: those of the vault, plus `beforeSwap` and `beforeSwapReturnDelta`.
 /// `getHookPermissions` is the base vault's and cannot be overridden, so it reports the base
@@ -38,14 +45,22 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// rebalance, recentre or swap this pool.
 contract AggregatorVaultHook is RecenteringVaultHook {
     /// @notice What the swap path is deployed with.
+    /// @param lpShareBps See `lpShareBps`.
     /// @param legGas See `legGas`.
     /// @param dust0 See `dust0`. Same for `dust1`.
     struct Aggregation {
+        uint256 lpShareBps;
         uint256 legGas;
         uint256 dust0;
         uint256 dust1;
     }
 
+    /// @notice The most `lpShareBps` can be.
+    uint256 public constant MAX_LP_SHARE_BPS = 2;
+
+    /// @notice The depositors' share of what the makers pay in a swap, in basis points, fixed at
+    /// deployment. It is taken from the swapper's output and donated to the vault's position.
+    uint256 public immutable lpShareBps;
     /// @notice Gas given to each maker leg, fixed at deployment, so a maker that burns gas cannot
     /// take the swap's.
     uint256 public immutable legGas;
@@ -63,10 +78,11 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         // A read that may store starts with `minReadGas` left. When that is at least a leg's gas
         // and the 64th its call keeps back, every dust leg before the read had its full
         // allowance: a swap sent with little gas cannot have the reading formed from fewer makers.
-        if (a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0 || blockReference.minReadGas() < a.legGas * 64 / 63) {
-            revert InvalidAggregation();
-        }
-        (legGas, dust0, dust1) = (a.legGas, a.dust0, a.dust1);
+        if (
+            a.lpShareBps > MAX_LP_SHARE_BPS || a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0
+                || blockReference.minReadGas() < a.legGas * 64 / 63
+        ) revert InvalidAggregation();
+        (lpShareBps, legGas, dust0, dust1) = (a.lpShareBps, a.legGas, a.dust0, a.dust1);
     }
 
     //-------------------//
@@ -100,6 +116,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
             AggregatorLib.Config({
                 manager: poolManager,
                 blockReference: blockReference,
+                lpShareBps: lpShareBps,
                 legGas: legGas,
                 dust0: dust0,
                 dust1: dust1,
@@ -121,5 +138,17 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     {
         if (msg.sender != address(this)) revert OnlySelf();
         return AggregatorLib.leg(poolManager, venue, currencyIn, currencyOut, amountIn, minAmountOut);
+    }
+
+    //---------------//
+    // Protocol fee  //
+    //---------------//
+
+    /// @notice The protocol fee this hook accepts for its pool: the one the PoolManager holds for
+    /// the pool with the same currencies, fee and tick spacing and no hook. The two directions
+    /// packed, each in hundredths of a basis point, as the PoolManager keeps a protocol fee. Zero
+    /// for any other pool.
+    function getProtocolFee(PoolKey calldata key) external view returns (uint24) {
+        return AggregatorLib.hooklessProtocolFee(poolManager, poolId, key);
     }
 }

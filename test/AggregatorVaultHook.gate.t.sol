@@ -162,7 +162,7 @@ contract AggregatorGateTest is AggregatorSetup {
 
         assertLt(_mid().sqrtPriceX96, price, "the pool is above the mid");
         assertEq(_poolPrice(), price, "the position did not trade");
-        assertEq(delta.amount1(), int256(amountIn * 1e18 / makers[0].ask()));
+        assertEq(delta.amount1(), int256(_net(amountIn * 1e18 / makers[0].ask())));
         assertEq(makers[0].lastAmountIn(), amountIn);
     }
 
@@ -175,7 +175,7 @@ contract AggregatorGateTest is AggregatorSetup {
 
         assertGt(_mid().sqrtPriceX96, price, "the pool is below the mid");
         assertEq(_poolPrice(), price, "the position did not trade");
-        assertEq(delta.amount0(), int256(amountIn * makers[0].bid() / 1e18));
+        assertEq(delta.amount0(), int256(_net(amountIn * makers[0].bid() / 1e18)));
         assertEq(makers[0].lastAmountIn(), amountIn);
     }
 
@@ -209,12 +209,12 @@ contract AggregatorGateTest is AggregatorSetup {
         assertLt(toMaker, amountIn);
         assertEq(delta.amount0(), -int256(amountIn));
 
-        // At the price the pool stopped at, one more unit pays the maker's price, within a
+        // At the price the pool stopped at, one more unit pays what the swapper gets of the maker's price, within a
         // hundredth of a basis point. The pool price is currency1 per currency0.
         uint256 poolPays = FullMath.mulDiv(
             FullMath.mulDiv(uint256(priceAfter), priceAfter, 1 << 96), 1e18 * (1e6 - uint256(FEE)), 1e6 << 96
         );
-        uint256 makerPays = 1e36 / makers[0].ask();
+        uint256 makerPays = _net(1e36 / makers[0].ask());
         assertApproxEqRel(poolPays, makerPays, 1e12);
 
         assertGe(_value(_mid().mid), value, "the vault's value at the mid");
@@ -269,7 +269,7 @@ contract AggregatorGateTest is AggregatorSetup {
             assertEq(priceAfter, price, "shut: the position did not trade");
             assertEq(makers[0].lastAmountIn(), amountIn, "shut: all to the maker");
             uint256 quoted = zeroForOne ? amountIn * 1e18 / makers[0].ask() : amountIn * makers[0].bid() / 1e18;
-            assertEq(uint256(int256(zeroForOne ? delta.amount1() : delta.amount0())), quoted, "shut: the quote");
+            assertEq(uint256(int256(zeroForOne ? delta.amount1() : delta.amount0())), _net(quoted), "shut: the quote");
         } else if (zeroForOne) {
             assertLe(priceAfter, price, "open: only away from the mid");
         } else {
@@ -284,7 +284,7 @@ contract AggregatorGateTest is AggregatorSetup {
     //------------//
 
     /// @dev Against every split of the swap in fortieths between the pool and the best maker,
-    /// priced with the pool's own swap arithmetic: none pays the swapper more than the split the
+    /// priced with the pool's own swap arithmetic and the maker's price less the depositors' share: none pays the swapper more than the split the
     /// hook chose, within a part in a billion.
     function testFuzz_split_noFortiethSplitPaysMore(uint256 tenths, bool zeroForOne, uint256 amountSeed) public {
         // The mid a tenth of a basis point to the side that opens the gate.
@@ -302,7 +302,8 @@ contract AggregatorGateTest is AggregatorSetup {
                 SwapMath.computeSwapStep(price, edge, liquidity, -int256(toPool), FEE);
             // Past the end of the range the pool has nothing: the maker takes what it left.
             uint256 toMaker = amountIn - poolIn - feeAmount;
-            uint256 out = poolOut + (zeroForOne ? toMaker * 1e18 / makers[0].ask() : toMaker * makers[0].bid() / 1e18);
+            uint256 out =
+                poolOut + _net(zeroForOne ? toMaker * 1e18 / makers[0].ask() : toMaker * makers[0].bid() / 1e18);
             if (out > best) best = out;
         }
 

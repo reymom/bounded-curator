@@ -65,9 +65,10 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(makers[0].swaps(), 0);
         assertEq(makers[1].swaps(), 1, "the next venue fills");
         assertEq(makers[1].lastMinAmountOut(), _bidOf(1, 1 ether), "for no less than its own quote");
-        assertEq(delta.amount0(), int256(_bidOf(1, 1 ether)));
+        assertEq(delta.amount0(), int256(_net(_bidOf(1, 1 ether))));
         assertEq(delta.amount1(), -int256(1 ether));
-        assertEq(token0.balanceOf(address(manager)), managerToken0, "nothing left at the PoolManager");
+        uint256 share = _bidOf(1, 1 ether) - _net(_bidOf(1, 1 ether));
+        assertEq(token0.balanceOf(address(manager)), managerToken0 + share, "only the depositors' share stays");
         assertEq(token1.balanceOf(address(manager)), managerToken1);
     }
 
@@ -95,7 +96,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(makers[0].swaps(), 2, "its dust leg and the swap");
         assertEq(makers[0].lastAmountIn(), main);
         assertEq(delta.amount0(), -int256(amountIn), "the dust is the swap's own input");
-        assertEq(delta.amount1(), int256(expected), "and what it bought is the swapper's");
+        assertEq(delta.amount1(), int256(_net(expected)), "and what it bought is the swapper's");
         assertEq(_poolPrice(), price);
         (bool ok, BlockReference.BlockReading memory reading) = blockRef.stored();
         assertTrue(ok);
@@ -110,7 +111,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
         assertEq(_swapsOf(1, MAKERS), MAKERS - 1, "no dust");
         assertEq(makers[0].swaps(), 3);
-        assertEq(delta.amount0(), int256(_bidOf(0, 1 ether)));
+        assertEq(delta.amount0(), int256(_net(_bidOf(0, 1 ether))));
         assertEq(_quotesOf(), quotes + 3, "the three kept venues, once each");
     }
 
@@ -140,7 +141,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
         assertEq(_swapsOf(1, MAKERS), 0);
         assertEq(makers[0].lastAmountIn(), amountIn);
-        assertEq(delta.amount1(), int256(amountIn * 1e18 / makers[0].ask()));
+        assertEq(delta.amount1(), int256(_net(amountIn * 1e18 / makers[0].ask())));
     }
 
     function test_wake_noReadingAfterTheDust_revertsAndTheDustIsUndone() public {
@@ -338,7 +339,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
     function test_priceLimit_aMakersPartInsideTheLimitFills() public {
         _readFirst();
         BalanceDelta delta = _swap(false, 1 ether, vault.referenceSqrtPriceX96(MID - MID / 2_000));
-        assertEq(delta.amount0(), int256(_bidOf(0, 1 ether)));
+        assertEq(delta.amount0(), int256(_net(_bidOf(0, 1 ether))));
     }
 
     //--------------------//
@@ -368,7 +369,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
         BalanceDelta delta = _swap(false, 1 ether);
 
         assertEq(makers[0].swaps(), swaps);
-        assertEq(delta.amount0(), int256(_bidOf(1, 1 ether)));
+        assertEq(delta.amount0(), int256(_net(_bidOf(1, 1 ether))));
     }
 
     //--------------//
@@ -422,11 +423,12 @@ contract AggregatorAttacksTest is AggregatorSetup {
     // Deployment   //
     //--------------//
 
-    function test_deployment_refusesALegThatOutlastsTheReadFloorAndZeroDust() public {
-        _refused(AggregatorVaultHook.Aggregation(READ_GAS, DUST0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(0, DUST0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(LEG_GAS, 0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(LEG_GAS, DUST0, 0));
+    function test_deployment_refusesALegThatOutlastsTheReadFloor_aShareAboveTheCap_zeroDust() public {
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1));
+        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0));
     }
 
     function _refused(AggregatorVaultHook.Aggregation memory a) internal {

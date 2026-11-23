@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Position} from "@uniswap/v4-core/src/libraries/Position.sol";
@@ -49,6 +50,12 @@ interface IMakerLeg {
 /// takes the input up to the price at which one more unit pays less than the best maker's quote,
 /// and the maker takes the rest.
 ///
+/// The vault's depositors are paid a share of what the makers pay, `lpShareBps`, fixed at
+/// deployment: it is taken from the swapper's output and donated to the pool's in-range liquidity,
+/// which is the vault's position, so it reaches depositors as the position's fees do. The swapper
+/// receives the makers' price less that share. While the pool has no liquidity in range nothing
+/// is taken.
+///
 /// The makers are the venues of the price reference, and nobody else. The first swap of a block,
 /// when the block has no reading yet, sells a fixed dust amount of its own input to each of them
 /// before the reference is read: a builder that lands a maker's quote only for a transaction that
@@ -75,6 +82,7 @@ library AggregatorLib {
     using TransientStateLibrary for IPoolManager;
 
     /// @notice What the vault fixed at deployment and where its position is, as the library needs them.
+    /// @param lpShareBps The depositors' share of what the makers pay, in basis points.
     /// @param legGas Gas given to each maker leg.
     /// @param dust0 What the first swap of a block sells to each maker when it sells currency0.
     /// Same for `dust1`.
@@ -82,6 +90,7 @@ library AggregatorLib {
     struct Config {
         IPoolManager manager;
         BlockReference blockReference;
+        uint256 lpShareBps;
         uint256 legGas;
         uint256 dust0;
         uint256 dust1;
@@ -93,6 +102,7 @@ library AggregatorLib {
     /// @param rest Input not yet given to anyone.
     /// @param makerIn Input the makers took. Same for `makerOut`, the output they paid in.
     /// @param open Whether the position may trade: the gate.
+    /// @param shareBps The depositors' share charged on this swap: zero with no liquidity in range.
     struct Fill {
         Currency currencyIn;
         Currency currencyOut;
@@ -100,10 +110,12 @@ library AggregatorLib {
         uint256 makerIn;
         uint256 makerOut;
         bool open;
+        uint256 shareBps;
     }
 
     /// @dev Token amounts in a v4 pool fit a signed 128-bit balance change.
     uint256 internal constant MAX_AMOUNT = uint256(uint128(type(int128).max));
+    uint256 internal constant BPS = 10_000;
     uint256 internal constant PIPS = 1_000_000;
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q192 = 1 << 192;
@@ -113,7 +125,7 @@ library AggregatorLib {
     /// src/aggregator-hooks/interfaces/IAggregatorHook.sol.
     /// @param amount0 The swapper's balance change in currency0 from the hook's part: negative when
     /// paid. Same for `amount1`.
-    /// @param swapFee The fee on the hook's part, in hundredths of a basis point.
+    /// @param swapFee The depositors' share charged on the hook's part, in hundredths of a basis point.
     event HookSwap(PoolId indexed poolId, address indexed sender, int256 amount0, int256 amount1, uint24 swapFee);
 
     /// @notice The block has no reading of the price reference and one does not form.
@@ -130,11 +142,12 @@ library AggregatorLib {
     /// @notice Fills what the makers take of an exact-input swap and leaves the rest to the pool.
     /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. What it returns
     /// closes the vault's balance at the PoolManager: the input the makers took, the output they
-    /// paid in. The PoolManager swaps the input left over against the pool's liquidity, under the
+    /// paid in less the depositors' share, which is donated here. The PoolManager swaps the input left over against the pool's liquidity, under the
     /// swapper's price limit.
     /// @param sender The swapper, as the PoolManager names it.
     /// @return specified The input the hook's part took, which the PoolManager takes off the swap.
-    /// @return unspecified The output the hook's part owes the swapper, negative.
+    /// @return unspecified The output the hook's part owes the swapper, negative: what the makers
+    /// paid less the depositors' share.
     function fill(Config memory c, PoolKey calldata key, address sender, SwapParams calldata params)
         external
         returns (int128 specified, int128 unspecified)
@@ -146,6 +159,9 @@ library AggregatorLib {
         (f.currencyIn, f.currencyOut) =
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
 
+        PoolId poolId = key.toId();
+        if (c.manager.getLiquidity(poolId) != 0) f.shareBps = c.lpShareBps;
+
         (bool ok, BlockReference.BlockReading memory reading) = c.blockReference.stored();
         if (!ok) _wake(c, f, params.zeroForOne ? c.dust0 : c.dust1);
 
@@ -153,19 +169,39 @@ library AggregatorLib {
         (ok, reading, best,) = c.blockReference.readWithQuote(Currency.unwrap(f.currencyIn), f.rest);
         if (!ok) revert NoFreshPrice();
 
-        uint256 toMaker = f.rest - _curvePart(c, key.toId(), params, f, reading.sqrtPriceX96, best.amountOut);
-        if (toMaker != 0) _makerPart(c, f, best, toMaker, _limitFloor(params, toMaker));
+        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, reading.sqrtPriceX96, best.amountOut);
+        if (toMaker != 0) _makerPart(c, f, best, toMaker, _limitFloor(params, toMaker, f.shareBps));
         if (f.makerOut > MAX_AMOUNT) revert AmountTooLarge();
+
+        uint256 share = f.makerOut * f.shareBps / BPS;
+        if (share != 0) {
+            (uint256 share0, uint256 share1) = params.zeroForOne ? (uint256(0), share) : (share, uint256(0));
+            c.manager.donate(key, share0, share1, "");
+        }
 
         // The construction of the return delta follows `_innerBeforeSwap` of `BaseAggregatorHook`
         // in Uniswap's v4-hooks-public (MIT), commit c45509f,
         // src/aggregator-hooks/BaseAggregatorHook.sol: the specified side takes what the hook
         // filled off the swap, the unspecified side is what the hook owes for it.
+        uint256 owed = f.makerOut - share;
         specified = int128(uint128(f.makerIn));
-        unspecified = -int128(uint128(f.makerOut));
+        unspecified = -int128(uint128(owed));
         (int256 amount0, int256 amount1) =
-            params.zeroForOne ? (-int256(f.makerIn), int256(f.makerOut)) : (int256(f.makerOut), -int256(f.makerIn));
-        emit HookSwap(key.toId(), sender, amount0, amount1, 0);
+            params.zeroForOne ? (-int256(f.makerIn), int256(owed)) : (int256(owed), -int256(f.makerIn));
+        emit HookSwap(poolId, sender, amount0, amount1, uint24(f.shareBps * 100));
+    }
+
+    /// @notice The protocol fee of the pool with `key`'s currencies, fee and tick spacing and no
+    /// hook, as the PoolManager holds it: the two directions packed, each in hundredths of a
+    /// basis point. Zero for any key but the vault's pool, `poolId`.
+    function hooklessProtocolFee(IPoolManager manager, PoolId poolId, PoolKey memory key)
+        external
+        view
+        returns (uint24 protocolFee)
+    {
+        if (PoolId.unwrap(key.toId()) != PoolId.unwrap(poolId)) return 0;
+        key.hooks = IHooks(address(0));
+        (,, protocolFee,) = manager.getSlot0(key.toId());
     }
 
     /// @dev Sets the gate and returns the input the position should take: none when the gate is
@@ -173,7 +209,8 @@ library AggregatorLib {
     /// less than the maker's quote, or to the end of the position's range, or to the swapper's
     /// price limit, whichever comes first.
     /// @param refSqrtPriceX96 The block's reference mid, as a pool price.
-    /// @param makerOut The best maker's quote for all of `f.rest`, zero when there is none.
+    /// @param makerOut The best maker's quote for all of `f.rest`, zero when there is none. The
+    /// swapper receives it less the depositors' share, and that is what the pool is compared with.
     function _curvePart(
         Config memory c,
         PoolId poolId,
@@ -195,7 +232,8 @@ library AggregatorLib {
         // The position is the pool's only liquidity, so the swap trades from the pool's price,
         // or from the near end of the range when the price is outside it, to `end`.
         uint160 start = sqrtPriceX96;
-        uint160 end = _indifference(params.zeroForOne, f.rest, makerOut, swapFee);
+        if (makerOut > MAX_AMOUNT) makerOut = 0;
+        uint160 end = _indifference(params.zeroForOne, f.rest, makerOut * (BPS - f.shareBps) / BPS, swapFee);
         uint160 limit = params.sqrtPriceLimitX96;
         if (params.zeroForOne) {
             uint160 lower = TickMath.getSqrtPriceAtTick(c.tickLower);
@@ -238,7 +276,6 @@ library AggregatorLib {
         pure
         returns (uint160)
     {
-        if (makerOut > MAX_AMOUNT) makerOut = 0;
         // The pool's price is currency1 per currency0. Selling currency0, the pool pays
         // `price * (1 - fee)` per unit; selling currency1, `(1 - fee) / price`.
         (uint256 numerator, uint256 denominator) =
@@ -301,15 +338,21 @@ library AggregatorLib {
         if (!f.open) revert NoMakerFill();
     }
 
-    /// @dev The least output for `amountIn` whose average price is within the swapper's price
-    /// limit. The pool price is currency1 per currency0, so selling currency0 it is
-    /// `amountIn * limit`, and selling currency1 `amountIn / limit`.
-    function _limitFloor(SwapParams calldata params, uint256 amountIn) private pure returns (uint256) {
+    /// @dev The least a maker must pay for `amountIn` so that what the swapper receives, after the
+    /// depositors' share, has an average price within the swapper's price limit. The pool price is
+    /// currency1 per currency0, so selling currency0 the swapper is owed `amountIn * limit`, and
+    /// selling currency1 `amountIn / limit`.
+    function _limitFloor(SwapParams calldata params, uint256 amountIn, uint256 shareBps)
+        private
+        pure
+        returns (uint256 floor)
+    {
         uint256 limit = params.sqrtPriceLimitX96;
         if (limit == 0) return type(uint256).max;
-        return params.zeroForOne
+        floor = params.zeroForOne
             ? FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(amountIn, limit, Q96), limit, Q96)
             : FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(amountIn, Q96, limit), Q96, limit);
+        floor = FullMath.mulDivRoundingUp(floor, BPS, BPS - shareBps);
     }
 
     /// @notice One maker leg: `amountIn` goes from the PoolManager to the maker, the maker pays the

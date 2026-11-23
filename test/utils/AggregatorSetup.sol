@@ -33,6 +33,7 @@ abstract contract AggregatorSetup is VaultSetup {
     uint16 internal constant REF_TOLERANCE_BPS = 10;
     uint8 internal constant REF_QUORUM = 3;
     uint32 internal constant VENUE_GAS = 300_000;
+    uint256 internal constant LP_SHARE_BPS = 1;
     uint256 internal constant LEG_GAS = 500_000;
     uint256 internal constant READ_GAS = 1_000_000;
     int24 internal constant RECENTER_HALF_WIDTH = 300;
@@ -55,6 +56,7 @@ abstract contract AggregatorSetup is VaultSetup {
     PoolKey internal hooklessKey;
 
     function _deployAggregator() internal {
+        delete makers;
         deployFreshManagerAndRouters();
         (currency0, currency1) = deployMintAndApprove2Currencies();
         token0 = IERC20(Currency.unwrap(currency0));
@@ -122,7 +124,7 @@ abstract contract AggregatorSetup is VaultSetup {
     }
 
     function _aggregation() internal pure virtual returns (AggregatorVaultHook.Aggregation memory) {
-        return AggregatorVaultHook.Aggregation({legGas: LEG_GAS, dust0: DUST0, dust1: DUST1});
+        return AggregatorVaultHook.Aggregation({lpShareBps: LP_SHARE_BPS, legGas: LEG_GAS, dust0: DUST0, dust1: DUST1});
     }
 
     //----------//
@@ -136,6 +138,11 @@ abstract contract AggregatorSetup is VaultSetup {
             uint256 half = mid * (2 + i) / 100_000;
             makers[i].setPrices(mid - half, mid + half);
         }
+    }
+
+    /// @dev What the swapper receives of `makerOut`: the depositors' share is taken off.
+    function _net(uint256 makerOut) internal pure returns (uint256) {
+        return makerOut - makerOut * LP_SHARE_BPS / 10_000;
     }
 
     /// @dev Somebody reads the reference first in this block, so the next swap sells no dust.
