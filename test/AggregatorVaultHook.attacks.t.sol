@@ -441,6 +441,23 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(makers[0].swaps(), 1);
     }
 
+    /// @dev The first swap of a block, a little above the dust for every maker, with a limit 5 bps
+    /// from the mid. A maker that pays a hundredth of a percent of its quote for its dust leg
+    /// takes the dust from the swapper: the leg is held to the limit like the rest of the swap.
+    function test_priceLimit_aDustLegBelowTheLimitIsNotSold() public {
+        makers[3].setMode(MockMaker.Mode.UnderDeliver);
+        makers[3].setDeliverBps(1);
+        uint256 amountIn = MAKERS * DUST1 + 0.0003 ether;
+        uint160 limit = vault.referenceSqrtPriceX96(MID - MID / 2_000);
+
+        BalanceDelta delta = _swap(false, amountIn, limit);
+
+        assertEq(delta.amount1(), -int256(amountIn));
+        assertGe(uint256(int256(delta.amount0())), amountIn * (MID - MID / 2_000) / 1e18, "no worse than the limit");
+        assertEq(makers[3].swaps(), 0, "the leg that paid too little is not sold");
+        assertEq(makers[0].lastAmountIn(), amountIn - 3 * DUST1, "only the dust that was sold is spent");
+    }
+
     function test_priceLimit_aMakersPartInsideTheLimitFills() public {
         _readFirst();
         BalanceDelta delta = _swap(false, 1 ether, vault.referenceSqrtPriceX96(MID - MID / 2_000));

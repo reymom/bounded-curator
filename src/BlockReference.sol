@@ -243,7 +243,8 @@ contract BlockReference is IPriceReference, MakerWake {
     /// for what is left of `amountIn`.
     /// @dev The caller pays the sales from its balance of `tokenIn` and receives what the makers pay.
     /// Nothing is sold when `dust` is zero, when the block already has a woken reading, or when
-    /// `dust` for every venue is more than `amountIn`. After the sales the reading is the stored
+    /// `dust` for every venue is more than `amountIn`. A sale that pays less than `minDustOut` is
+    /// skipped and undone, like one that fails. After the sales the reading is the stored
     /// one, or the reference read now; a woken reading replaces an unwoken one, and the reading
     /// is stored woken only when every sale filled and `dust` is at least the minimum.
     /// @return ok False when the block has no reading and the reference does not form.
@@ -251,7 +252,7 @@ contract BlockReference is IPriceReference, MakerWake {
     /// @return ranked Every venue of the reference that quoted what is left of `amountIn`, best first.
     /// @return sold How many sales filled.
     /// @return paid What the makers paid the caller in all.
-    function wakeAndReadWithQuote(address tokenIn, uint256 amountIn, uint256 dust)
+    function wakeAndReadWithQuote(address tokenIn, uint256 amountIn, uint256 dust, uint256 minDustOut)
         external
         nonReentrant
         returns (bool ok, BlockReading memory reading, Ranked memory ranked, uint256 sold, uint256 paid)
@@ -259,7 +260,7 @@ contract BlockReference is IPriceReference, MakerWake {
         if (tokenIn != base && tokenIn != quote) revert InvalidPair();
         uint256 wokenMask;
         bool woken;
-        (wokenMask, sold, paid, woken) = _wakeEvery(tokenIn, amountIn, dust);
+        (wokenMask, sold, paid, woken) = _wakeEvery(tokenIn, amountIn, dust, minDustOut);
         (ok, reading, ranked,) = _readWithQuote(tokenIn, amountIn - sold * dust, wokenMask, woken);
     }
 
@@ -269,7 +270,7 @@ contract BlockReference is IPriceReference, MakerWake {
     /// @return sold How many sales filled.
     /// @return paid What the makers paid the caller in all.
     /// @return woken Whether every sale filled and `dust` is at least the minimum.
-    function _wakeEvery(address tokenIn, uint256 amountIn, uint256 dust)
+    function _wakeEvery(address tokenIn, uint256 amountIn, uint256 dust, uint256 minDustOut)
         internal
         returns (uint256 wokenMask, uint256 sold, uint256 paid, bool woken)
     {
@@ -279,7 +280,7 @@ contract BlockReference is IPriceReference, MakerWake {
         uint256 n = venues.length;
         if (dust == 0 || n == 0 || n > MAX_WAKE_VENUES || dust * n > amountIn) return (0, 0, 0, false);
 
-        (wokenMask, paid) = _wake(venues, tokenIn, tokenIn == base ? quote : base, dust, 1);
+        (wokenMask, paid) = _wake(venues, tokenIn, tokenIn == base ? quote : base, dust, minDustOut);
         for (uint256 i; i < n; ++i) {
             if (wokenMask >> i & 1 == 1) ++sold;
         }

@@ -216,7 +216,7 @@ library AggregatorLib {
         if (c.manager.getLiquidity(poolId) != 0) f.shareBps = c.lpShareBps;
 
         (bool ok, BlockReference.BlockReading memory reading, BlockReference.Ranked memory ranked) =
-            _wakeAndRead(c, f, params.zeroForOne ? c.dust0 : c.dust1);
+            _wakeAndRead(c, f, params);
         if (!ok) revert NoFreshPrice();
 
         uint256 toMaker = f.rest
@@ -439,30 +439,58 @@ library AggregatorLib {
     /// the dust sold taken, the output paid in. There is no price yet to hold a dust leg to, so
     /// the most a maker can keep of a swap this way is the dust, and what the legs pay is the
     /// swapper's. Nothing is sold when the swap is smaller than the dust for every venue.
-    function _wakeAndRead(Config memory c, Fill memory f, uint256 dust)
+    function _wakeAndRead(Config memory c, Fill memory f, SwapParams calldata params)
+        private
+        returns (bool, BlockReference.BlockReading memory, BlockReference.Ranked memory)
+    {
+        uint256 dust = params.zeroForOne ? c.dust0 : c.dust1;
+        return _sellAndRead(c, f, dust, _dustToTake(c, f, dust), _dustFloor(params, dust, f.shareBps));
+    }
+
+    /// @dev `_wakeAndRead` once it is known what the wake takes (`take`, zero for no wake) and what a
+    /// sale must pay at least (`floor`).
+    function _sellAndRead(Config memory c, Fill memory f, uint256 dust, uint256 take, uint256 floor)
         private
         returns (bool ok, BlockReference.BlockReading memory reading, BlockReference.Ranked memory ranked)
     {
-        uint256 take;
-        (bool woken, BlockReference.BlockReading memory stored) = c.blockReference.stored();
-        if (!(woken && stored.woken)) {
-            uint256 venues = IReferenceVenues(address(c.blockReference.priceReference())).venues().length;
-            if (dust * venues <= f.rest) take = dust * venues;
+        address tokenIn = Currency.unwrap(f.currencyIn);
+        if (take == 0) {
+            (ok, reading, ranked,,) = c.blockReference.wakeAndReadWithQuote(tokenIn, f.rest, 0, 0);
+            return (ok, reading, ranked);
         }
-        if (take != 0) c.manager.take(f.currencyIn, address(this), take);
 
+        c.manager.take(f.currencyIn, address(this), take);
         uint256 sold;
         uint256 paid;
-        (ok, reading, ranked, sold, paid) =
-            c.blockReference.wakeAndReadWithQuote(Currency.unwrap(f.currencyIn), f.rest, take == 0 ? 0 : dust);
-        if (take == 0) return (ok, reading, ranked);
+        (ok, reading, ranked, sold, paid) = c.blockReference.wakeAndReadWithQuote(tokenIn, f.rest, dust, floor);
+        _settleWake(c, f, take, sold * dust, paid);
+    }
 
-        uint256 unsold = take - sold * dust;
-        if (unsold != 0) _payIn(c.manager, f.currencyIn, unsold);
+    /// @dev What the wake takes from the PoolManager: `dust` for every venue of the reference, or
+    /// nothing when the block already has a woken reading or the swap is smaller than that.
+    function _dustToTake(Config memory c, Fill memory f, uint256 dust) private view returns (uint256 take) {
+        (bool had, BlockReference.BlockReading memory stored) = c.blockReference.stored();
+        if (had && stored.woken) return 0;
+        take = dust * IReferenceVenues(address(c.blockReference.priceReference())).venues().length;
+        if (take > f.rest) take = 0;
+    }
+
+    /// @dev Settles a wake with the PoolManager: the input taken and not sold goes back, what the
+    /// makers paid goes in, and the swap's account is what the sales left it.
+    function _settleWake(Config memory c, Fill memory f, uint256 taken, uint256 sold, uint256 paid) private {
+        if (taken != sold) _payIn(c.manager, f.currencyIn, taken - sold);
         if (paid != 0) _payIn(c.manager, f.currencyOut, paid);
-        f.rest -= sold * dust;
-        f.makerIn += sold * dust;
+        f.rest -= sold;
+        f.makerIn += sold;
         f.makerOut += paid;
+    }
+
+    /// @dev The least a dust sale must pay: what `_limitFloor` asks of a maker's part of that size,
+    /// and at least one unit, so that a sale pays something. A dust sale that pays less is skipped,
+    /// so the dust is held to the swapper's price limit like the rest of the swap.
+    function _dustFloor(SwapParams calldata params, uint256 dust, uint256 shareBps) private pure returns (uint256) {
+        uint256 floor = _limitFloor(params, dust, shareBps);
+        return floor == 0 ? 1 : floor;
     }
 
     /// @dev Pays `amount` of `currency`, which the vault holds, to the PoolManager and settles it.

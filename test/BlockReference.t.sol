@@ -328,7 +328,7 @@ contract BlockReferenceTest is Test {
             BlockReference.Ranked memory ranked,
             uint256 sold,
             uint256 paid
-        ) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT);
+        ) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT, 1);
 
         assertTrue(ok);
         assertTrue(reading.woken);
@@ -343,7 +343,7 @@ contract BlockReferenceTest is Test {
 
         // The block has a woken reading: no more sales.
         vm.prank(keeper);
-        (,,, sold,) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT);
+        (,,, sold,) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT, 1);
         assertEq(sold, 0);
     }
 
@@ -352,7 +352,7 @@ contract BlockReferenceTest is Test {
         ref.setVenues(list);
         vm.prank(keeper);
         (bool ok, BlockReference.BlockReading memory reading,, uint256 sold,) =
-            blockRef.wakeAndReadWithQuote(address(weth), 3 * WAKE_AMOUNT - 1, WAKE_AMOUNT);
+            blockRef.wakeAndReadWithQuote(address(weth), 3 * WAKE_AMOUNT - 1, WAKE_AMOUNT, 1);
         assertTrue(ok);
         assertEq(sold, 0);
         assertFalse(reading.woken);
@@ -365,7 +365,7 @@ contract BlockReferenceTest is Test {
         venues[1].setReentry(address(blockRef), abi.encodeCall(blockRef.read, ()));
 
         vm.prank(keeper);
-        blockRef.wakeAndReadWithQuote(address(weth), 1 ether, WAKE_AMOUNT);
+        blockRef.wakeAndReadWithQuote(address(weth), 1 ether, WAKE_AMOUNT, 1);
 
         assertEq(bytes4(venues[1].reenterResult()), BlockReference.Reentrancy.selector);
         (, BlockReference.BlockReading memory reading) = blockRef.stored();
