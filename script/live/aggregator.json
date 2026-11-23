@@ -1,0 +1,52 @@
+{
+  "BlockReference": "0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024",
+  "AggregatorVaultHook": "0xE5cdD7431Cf1395AE287c2BE1876b76d14322888",
+  "broadcastFile": "broadcast/Deploy.s.sol/1/runAggregator-latest.json",
+  "transactions": [
+    {
+      "name": "AggregatorLib",
+      "function": null,
+      "hash": "0x700018aa8d8ad5a0db72a9a90753b4b950c6081cc67d3a5dcef1f8adc2e5dc6a"
+    },
+    {
+      "name": "RecenterLib",
+      "function": null,
+      "hash": "0xabbccf37d6fc79951a720e511009cfe3a14748c0a3dbd381a27dba42855e8167"
+    },
+    {
+      "name": "PropAmmReference",
+      "function": null,
+      "hash": "0x4dec3b56ea978ac0a89a954fec2b1c5c7f6c11d4c53c670364696abcd9c85dec"
+    },
+    {
+      "name": "BlockReference",
+      "function": null,
+      "hash": "0x944414357327be2223418d67c33a9af72e66fe6754e924eeb60d9cf344c265ed"
+    },
+    {
+      "name": "AggregatorVaultHook",
+      "function": null,
+      "hash": "0x2f7d7ab15f0b84db5e0f9273f2e86964a0e3d17314d483314f2cf82ad60e416b"
+    },
+    {
+      "name": "AggregatorVaultHook",
+      "function": "initializePool(uint160,int24,int24)",
+      "hash": "0x8a0a706718695d8ad21c170c0a9a39c8ced9bc90ee2013b35c1b63b27589a1fc"
+    }
+  ],
+  "fee": 500,
+  "tickSpacing": 10,
+  "poolId": "0xef0a17e80f17e59f745de5421c1e1757655c95b1ac23725b4a5ef618e4d319f5",
+  "PropAmmReference": "0xF7372E7D53711f837579a5a917a7E7cB33bF3195",
+  "venues": [
+    "0x4367985A63063fc970b009c6E599e9225181f551",
+    "0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a",
+    "0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3",
+    "0x71e790dd841c8A9061487cb3E78C288E75cE0B3d",
+    "0x00000003f1ec2379e79F58E12EC6C4F51Ee92149"
+  ],
+  "minWakeBase": 50000000000000,
+  "minWakeQuote": 100000,
+  "minReadGas": 3755555,
+  "aggregation": 883423563982879665358821773865213609938044812836709687636219228135148748801
+}

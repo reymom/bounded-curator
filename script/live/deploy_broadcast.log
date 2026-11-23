@@ -1,0 +1,62 @@
+env: {'DEPLOY_MAINNET': 'true', 'RECENTER_HALF_WIDTH': '300', 'RECENTER_MIN_DRIFT': '0', 'RECENTER_POOL_BOUND': '300'}
+No files changed, compilation skipped
+Script ran successfully.
+
+== Return ==
+blockReference: contract BlockReference 0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024
+hook: contract AggregatorVaultHook 0xE5cdD7431Cf1395AE287c2BE1876b76d14322888
+
+== Logs ==
+  PropAmmReference: 0xF7372E7D53711f837579a5a917a7E7cB33bF3195
+  BlockReference: 0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024
+  AggregatorVaultHook: 0xE5cdD7431Cf1395AE287c2BE1876b76d14322888
+  pool id:
+  0xef0a17e80f17e59f745de5421c1e1757655c95b1ac23725b4a5ef618e4d319f5
+  pool initialised at the reference's reading of this block: false
+  initial tick, range:
+  201690
+  201090
+  202290
+
+## Setting up 1 EVM.
+
+==========================
+
+Chain 1
+
+Estimated gas price: 0.45 gwei
+
+Estimated total gas used for script: 19107530
+
+Estimated amount required: 0.0085983885 ETH
+
+==========================
+
+
+==========================
+
+ONCHAIN EXECUTION COMPLETE & SUCCESSFUL.
+
+Transactions saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/broadcast/Deploy.s.sol/1/runAggregator-latest.json
+
+Sensitive values saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/cache/Deploy.s.sol/1/runAggregator-latest.json
+{
+  "BlockReference": "0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024",
+  "AggregatorVaultHook": "0xE5cdD7431Cf1395AE287c2BE1876b76d14322888",
+  "broadcastFile": "broadcast/Deploy.s.sol/1/runAggregator-latest.json",
+  "fee": 500,
+  "tickSpacing": 10,
+  "poolId": "0xef0a17e80f17e59f745de5421c1e1757655c95b1ac23725b4a5ef618e4d319f5",
+  "PropAmmReference": "0xF7372E7D53711f837579a5a917a7E7cB33bF3195",
+  "venues": [
+    "0x4367985A63063fc970b009c6E599e9225181f551",
+    "0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a",
+    "0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3",
+    "0x71e790dd841c8A9061487cb3E78C288E75cE0B3d",
+    "0x00000003f1ec2379e79F58E12EC6C4F51Ee92149"
+  ],
+  "minWakeBase": 50000000000000,
+  "minWakeQuote": 100000,
+  "minReadGas": 3755555,
+  "aggregation": 883423563982879665358821773865213609938044812836709687636219228135148748801
+}

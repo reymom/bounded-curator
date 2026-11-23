@@ -1,0 +1,31 @@
+pool at tick 201698 (1740.92 USDC/WETH), range [201090, 202290]: inside
+deposit 3047414449897 shares for at most 3.704513 USDC and 0.00218900 WETH (budget 3.8 USDC, 0.0022 WETH)
+  deposit      0x71f82f4c132113a1acc9abfd9a34279e476b907da1876f07bf4514e5ddf282c3  gas 361828  cost 0.00010299 ETH
+wallet now: 0.179858 USDC, 0.002012932224080268 WETH; shares 3047414448897
+head 26479561, base fee 0.253 gwei, nonce latest 91 pending 91
+  swap 0.001 WETH, min out 1.715396 USDC (v3 price (no stored reading) 1.741519 USDC)
+attempt 0: not in block 26479562
+  swap 0.001 WETH, min out 1.715394 USDC (v3 price (no stored reading) 1.741517 USDC)
+{
+ "attempt": 1,
+ "included": [
+  {
+   "tx": "0x30180fcff31a2a9e1030bddf3392cb860913a6808be295d3ce5118b8479fd30b",
+   "block": 26479563,
+   "index": 53,
+   "status": 1,
+   "gas_used": 1570623,
+   "effective_gas_price": 387007789
+  },
+  {
+   "tx": "0xd31dad98bf53fb4a5eb9f8d6e01f4a1e9783775995cc4a13d666c918966755ae",
+   "block": 26479563,
+   "index": 54,
+   "status": 1,
+   "gas_used": 415580,
+   "effective_gas_price": 387007789
+  }
+ ],
+ "cost_eth": 0.000768676031535167
+}
+verify: python3 script/aggregator_run.py verify 0x30180fcff31a2a9e1030bddf3392cb860913a6808be295d3ce5118b8479fd30b

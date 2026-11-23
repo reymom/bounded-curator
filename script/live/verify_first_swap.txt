@@ -1,0 +1,31 @@
+block 26479563  builder 'Titan (titanbuilder.xyz)'  tx at index 53 of 363  status 1
+
+maker updates placed before the transaction in its block (priority registry or a direct call):
+    49  0xb09999a44e3240193193be9dd99cc73c8cc945a6 via registry 0x8e0720b1cb974d0acebfc2df3b008cb3a34b2d2e0448d691b5d14b2736aa6dd2
+    50  ElZorro    via registry 0x76ea39ab44b32619b11ef9cca2db0809f2fa6a921ce69d3f1fec92e3de6f6813
+    51  Kipseli    via registry 0x198bdf23f36dc8f20d6255e061349fc91d4dc2ec282487950d35a3d20656491b
+    52  Tempest    via registry 0x95d0e6fc43262392360cae8c9df33d9dd646eb42e71b4e08906a91db2be5e4eb
+  (53 transactions before ours; makers of the reference updated: 3 of 5: ElZorro, Kipseli, Tempest)
+
+reading (ReadingStored of the block reference in this transaction):
+  mid 1740.7195 USDC/WETH, venues behind it 4, woken mask 0x1f of 0x1f -> woken True
+
+maker legs (ERC20 transfers between the venues and the PoolManager or the vault):
+  dust Goliath    in 0.00005000 WETH  out 0.087032 USDC
+  dust Bebop      in 0.00005000 WETH  out 0.087001 USDC
+  dust ElZorro    in 0.00005000 WETH  out 0.087019 USDC
+  dust Kipseli    in 0.00005000 WETH  out 0.087031 USDC
+  dust Tempest    in 0.00005000 WETH  out 0.087027 USDC
+  leg  Goliath    in 0.00075000 WETH  out 1.305484 USDC
+
+curve part (the vault's position, through the PoolManager's swap):
+  the PoolManager's swap traded nothing: all of the input went to the makers
+
+LP donation (s):
+  0.000174 USDC, 0.0000000000 WETH
+  HookSwap: the makers' part, +1.740420 USDC and -0.00100000 WETH on the pool's side, depositors' share 1 bps
+
+swapper paid 0.00100000 WETH and received 1.740420 USDC (1740.42 USDC/WETH)
+gas 1570623, effective price 0.3870 gwei, cost 0.00060784 ETH
+Uniswap hookless 0.05% on the state after block 26479562: ETH/USDC 1.740654 USDC (-1.3 bps ours vs it)  WETH/USDC 1.740503 USDC (-0.5 bps ours vs it)
+Uniswap hookless 0.05% on the state after block 26479563: ETH/USDC 1.740654 USDC (-1.3 bps ours vs it)  WETH/USDC 1.740503 USDC (-0.5 bps ours vs it)
