@@ -89,6 +89,8 @@ contract AggregatorRecenterTest is AggregatorSetup {
     function test_recenter_thenTheGateIsOpenBothWays() public {
         _pushThePool();
         vault.recenter();
+        // The recentre's reading has no wake behind it; the position trades on one that has.
+        _readFirst();
         for (uint256 i; i < MAKERS; ++i) {
             makers[i].setSizeLimit(1);
         }

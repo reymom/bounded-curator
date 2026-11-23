@@ -83,7 +83,7 @@ abstract contract AggregatorSetup is VaultSetup {
             list,
             PropAmmReference.Config(REF_TOLERANCE_BPS, REF_QUORUM, VENUE_GAS)
         );
-        blockRef = new BlockReference(propRef, READ_GAS);
+        blockRef = new BlockReference(propRef, READ_GAS, DUST1, DUST0);
 
         vault = _deployAggregatorVault(_params(blockRef, currency0, currency1));
         (hook, poolKey) = (vault, vault.poolKey());
@@ -92,6 +92,8 @@ abstract contract AggregatorSetup is VaultSetup {
 
         _fund(alice);
         _fund(bob);
+        token0.approve(address(blockRef), type(uint256).max);
+        token1.approve(address(blockRef), type(uint256).max);
 
         // A maker leg is paid from the PoolManager's balance before the swapper pays in. On mainnet
         // the PoolManager holds every pool's tokens; here a hookless pool gives it that depth.
@@ -154,8 +156,23 @@ abstract contract AggregatorSetup is VaultSetup {
         return makerOut - makerOut * LP_SHARE_BPS / 10_000;
     }
 
-    /// @dev Somebody reads the reference first in this block, so the next swap sells no dust.
+    /// @dev Somebody wakes every maker and reads the reference first in this block, so the next swap
+    /// sells no dust and trades on a woken reading. The sales are the test contract's, at the
+    /// least amounts the block reference counts as a wake; the makers' count of swaps starts again.
     function _readFirst() internal {
+        address[] memory list = new address[](MAKERS);
+        for (uint256 i; i < MAKERS; ++i) {
+            list[i] = address(makers[i]);
+        }
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, DUST1, 1);
+        assertTrue(ok && reading.woken, "woken");
+        for (uint256 i; i < MAKERS; ++i) {
+            makers[i].resetSwaps();
+        }
+    }
+
+    /// @dev Somebody reads the reference first in this block with no wake before it.
+    function _plainReadFirst() internal {
         vm.prank(makeAddr("reader"));
         blockRef.read();
     }

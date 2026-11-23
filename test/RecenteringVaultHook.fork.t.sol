@@ -66,7 +66,7 @@ contract RecenteringVaultHookForkTest is TitanFixture, VaultSetup {
         reference5 = new PropAmmReference(WETH, USDC, 1 ether, venues, PropAmmReference.Config(50, 3, 350_000));
         // Two quotes per venue at 350,000 gas each, the 64th a call keeps back, and room for the
         // reference's own work.
-        blockRef = new BlockReference(reference5, uint256(5 * 2 * 350_000) * 64 / 63 + 200_000);
+        blockRef = new BlockReference(reference5, uint256(5 * 2 * 350_000) * 64 / 63 + 200_000, 0, 0);
 
         manager = IPoolManager(POOL_MANAGER);
         currency0 = Currency.wrap(USDC);

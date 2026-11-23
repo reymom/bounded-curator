@@ -32,6 +32,17 @@ contract MockReference is IPriceReference {
         return (50, 3, 300_000);
     }
 
+    address[] internal _venues;
+
+    /// @dev What a `PropAmmReference` lists as its venues.
+    function venues() external view returns (address[] memory) {
+        return _venues;
+    }
+
+    function setVenues(address[] calldata venues_) external {
+        _venues = venues_;
+    }
+
     function setMid(uint256 mid_) external {
         mid = mid_;
     }

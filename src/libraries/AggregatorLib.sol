@@ -10,21 +10,16 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {SwapMath} from "@uniswap/v4-core/src/libraries/SwapMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 
-import {BlockReference} from "../BlockReference.sol";
+import {BlockReference, IReferenceVenues} from "../BlockReference.sol";
 import {PositionLib} from "./PositionLib.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
 import {IPropAMM} from "../interfaces/IPropAMM.sol";
-
-/// @notice The venues of a `PropAmmReference`, as its `venues` getter returns them.
-interface IReferenceVenues {
-    function venues() external view returns (address[] memory);
-}
 
 /// @notice The one function of the hook the library calls back: a maker leg as a call the hook makes
 /// to itself, so that a leg that fails is undone on its own.
@@ -39,9 +34,9 @@ interface IMakerLeg {
 /// makers behind the price reference, from inside `beforeSwap`, and what it leaves to the pool's
 /// own liquidity.
 ///
-/// The rule for the pool's liquidity, which is the vault's position: it trades only when the
-/// pool's price is already on the side of the block's reference mid that the swap moves it
-/// towards. A swap that sells currency0 lowers the pool's price, so it may trade with the position
+/// The rule for the pool's liquidity, which is the vault's position: it trades only on a reading
+/// of the block taken after a wake of every maker, and only when the pool's price is already on
+/// the side of the block's reference mid that the swap moves it towards. A swap that sells currency0 lowers the pool's price, so it may trade with the position
 /// only while the price is at or below the mid; one that sells currency1, only at or above. A swap
 /// moves the price one way, so a position that starts on that side of the mid never trades through
 /// it: the vault buys below the mid and sells above it, and the pool's fee is on top. Otherwise the
@@ -57,11 +52,13 @@ interface IMakerLeg {
 /// receives the makers' price less that share. While the pool has no liquidity in range nothing
 /// is taken.
 ///
-/// The makers are the venues of the price reference, and nobody else. The first swap of a block,
-/// when the block has no reading yet, sells a fixed dust amount of its own input to each of them
-/// before the reference is read: a builder that lands a maker's quote only for a transaction that
-/// trades with that maker then lands them all, and the reading is formed from makers the swap has
-/// traded with. Every later swap, recentre and curator intent of the block uses that reading.
+/// The makers are the venues of the price reference, and nobody else. A swap
+/// of a block whose reading was not taken after a wake sells a fixed dust amount of its own input
+/// to each of them before the reference is read: a builder that lands a maker's quote only for a
+/// transaction that trades with that maker then lands them all, and the reading is formed from
+/// makers the swap has traded with. The sales are the block reference's, made inside its lock, so
+/// a maker cannot store a reading while they run. Every later swap, recentre and curator intent of
+/// the block uses that reading.
 ///
 /// What a maker can and cannot do to a swap:
 /// - Each leg is a call the vault makes to itself with `legGas`, so a maker that reverts, burns
@@ -82,6 +79,7 @@ interface IMakerLeg {
 library AggregatorLib {
     using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
+    using CurrencyLibrary for Currency;
 
     /// @notice What the vault fixed at deployment and where its position is, as the library needs them.
     /// @param lpShareBps The depositors' share of what the makers pay, in basis points.
@@ -213,14 +211,11 @@ library AggregatorLib {
         PoolId poolId = key.toId();
         if (c.manager.getLiquidity(poolId) != 0) f.shareBps = c.lpShareBps;
 
-        (bool ok, BlockReference.BlockReading memory reading) = c.blockReference.stored();
-        if (!ok) _wake(c, f, params.zeroForOne ? c.dust0 : c.dust1);
-
-        IPriceReference.Quote memory best;
-        (ok, reading, best,) = c.blockReference.readWithQuote(Currency.unwrap(f.currencyIn), f.rest);
+        (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best) =
+            _wakeAndRead(c, f, params.zeroForOne ? c.dust0 : c.dust1);
         if (!ok) revert NoFreshPrice();
 
-        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, reading.sqrtPriceX96, best.amountOut);
+        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, reading, best.amountOut);
         if (toMaker != 0) _makerPart(c, f, best, toMaker, _limitFloor(params, toMaker, f.shareBps));
         if (f.makerOut > MAX_AMOUNT) revert AmountTooLarge();
 
@@ -279,7 +274,10 @@ library AggregatorLib {
         SwapParams memory params = SwapParams(
             zeroForOne, amountSpecified, zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
         );
-        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, uint160(ref), makerOut);
+        // The first swap of a block wakes the makers, so the position may trade on the reading it forms.
+        BlockReference.BlockReading memory reading;
+        (reading.sqrtPriceX96, reading.woken) = (uint160(ref), true);
+        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, reading, makerOut);
         makerOut = FullMath.mulDiv(makerOut, toMaker, f.rest);
         return f.curveOut + makerOut - makerOut * f.shareBps / BPS;
     }
@@ -347,7 +345,7 @@ library AggregatorLib {
     /// shut, and otherwise what moves the pool's price to where one more unit pays the swapper
     /// less than the maker's quote, or to the end of the position's range, or to the swapper's
     /// price limit, whichever comes first.
-    /// @param refSqrtPriceX96 The block's reference mid, as a pool price.
+    /// @param reading The block's reading: its mid as a pool price, and whether it was woken.
     /// @param makerOut The best maker's quote for all of `f.rest`, zero when there is none. The
     /// swapper receives it less the depositors' share, and that is what the pool is compared with.
     function _curvePart(
@@ -355,11 +353,12 @@ library AggregatorLib {
         PoolId poolId,
         SwapParams memory params,
         Fill memory f,
-        uint160 refSqrtPriceX96,
+        BlockReference.BlockReading memory reading,
         uint256 makerOut
     ) private view returns (uint256) {
         (uint160 sqrtPriceX96, uint24 swapFee) = _priceAndFee(c.manager, poolId, params.zeroForOne);
-        f.open = params.zeroForOne ? sqrtPriceX96 <= refSqrtPriceX96 : sqrtPriceX96 >= refSqrtPriceX96;
+        f.open = reading.woken
+            && (params.zeroForOne ? sqrtPriceX96 <= reading.sqrtPriceX96 : sqrtPriceX96 >= reading.sqrtPriceX96);
         if (!f.open || f.rest == 0 || swapFee >= PIPS) return 0;
 
         uint128 liquidity = c.manager
@@ -427,25 +426,45 @@ library AggregatorLib {
         return uint160(root);
     }
 
-    /// @dev Sells `dust` of the swap's input to every venue of the price reference, each as a leg
-    /// of its own that must pay something. There is no price yet to hold a dust leg to, so the
-    /// most a maker can keep of a swap this way is the dust, and what the legs pay is the
-    /// swapper's. A leg that fails is skipped. Nothing is sold when the swap is smaller than the
-    /// dust for every venue.
-    function _wake(Config memory c, Fill memory f, uint256 dust) private {
-        address[] memory venues = IReferenceVenues(address(c.blockReference.priceReference())).venues();
-        if (dust * venues.length > f.rest) return;
-        for (uint256 i; i < venues.length; ++i) {
-            try IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
-                venues[i], f.currencyIn, f.currencyOut, dust, 1
-            ) returns (
-                uint256 paid
-            ) {
-                f.rest -= dust;
-                f.makerIn += dust;
-                f.makerOut += paid;
-            } catch {}
+    /// @dev The block's reading and the makers' quotes for the swap, after the wake when the block
+    /// has no woken reading. The wake is the block reference's: it sells `dust` of the swap's input
+    /// to every venue of the price reference, paid from the vault's balance, inside its lock. The
+    /// input comes from the PoolManager first and what is not sold goes back, and what the makers
+    /// paid goes in, so that the vault's balance at the PoolManager is what the sales left it:
+    /// the dust sold taken, the output paid in. There is no price yet to hold a dust leg to, so
+    /// the most a maker can keep of a swap this way is the dust, and what the legs pay is the
+    /// swapper's. Nothing is sold when the swap is smaller than the dust for every venue.
+    function _wakeAndRead(Config memory c, Fill memory f, uint256 dust)
+        private
+        returns (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best)
+    {
+        uint256 take;
+        (bool woken, BlockReference.BlockReading memory stored) = c.blockReference.stored();
+        if (!(woken && stored.woken)) {
+            uint256 venues = IReferenceVenues(address(c.blockReference.priceReference())).venues().length;
+            if (dust * venues <= f.rest) take = dust * venues;
         }
+        if (take != 0) c.manager.take(f.currencyIn, address(this), take);
+
+        uint256 sold;
+        uint256 paid;
+        (ok, reading, best, sold, paid) =
+            c.blockReference.wakeAndReadWithQuote(Currency.unwrap(f.currencyIn), f.rest, take == 0 ? 0 : dust);
+        if (take == 0) return (ok, reading, best);
+
+        uint256 unsold = take - sold * dust;
+        if (unsold != 0) _payIn(c.manager, f.currencyIn, unsold);
+        if (paid != 0) _payIn(c.manager, f.currencyOut, paid);
+        f.rest -= sold * dust;
+        f.makerIn += sold * dust;
+        f.makerOut += paid;
+    }
+
+    /// @dev Pays `amount` of `currency`, which the vault holds, to the PoolManager and settles it.
+    function _payIn(IPoolManager manager, Currency currency, uint256 amount) private {
+        manager.sync(currency);
+        currency.transfer(address(manager), amount);
+        manager.settle();
     }
 
     /// @dev Gives `amountIn` of the swap to the first of the three best quoting venues that fills

@@ -48,7 +48,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
     /// @dev Maker 0, the best quote, misbehaves in `mode` on a sale of 1 "WETH". Its leg is undone,
     /// maker 1 fills the whole size for no less than its own quote, and the swapper receives that.
-    function _assertSkipped(MockMaker.Mode mode) internal {
+    function _assertSkipped(MockMaker.Mode mode) internal returns (uint256 gasUsed) {
         _readFirst();
         makers[0].setMode(mode);
         uint256 maker0Token0 = token0.balanceOf(address(makers[0]));
@@ -57,7 +57,9 @@ contract AggregatorAttacksTest is AggregatorSetup {
         uint256 managerToken0 = token0.balanceOf(address(manager));
         uint256 managerToken1 = token1.balanceOf(address(manager));
 
+        uint256 gasBefore = gasleft();
         BalanceDelta delta = _swap(false, 1 ether);
+        gasUsed = gasBefore - gasleft();
 
         assertEq(token0.balanceOf(address(makers[0])), maker0Token0, "the leg is undone");
         assertEq(token1.balanceOf(address(makers[0])), maker0Token1, "the leg is undone");
@@ -159,9 +161,9 @@ contract AggregatorAttacksTest is AggregatorSetup {
     // One price path  //
     //-----------------//
 
-    /// @dev Somebody read the reference earlier in the block. The swap sells no dust and is judged
-    /// on that reading, although the makers have moved since.
-    function test_onePricePath_aReadFirst_theSwapUsesThatReading() public {
+    /// @dev Somebody woke the makers and read the reference earlier in the block. The swap sells no
+    /// dust and is judged on that reading, although the makers have moved since.
+    function test_onePricePath_aWokenReadFirst_theSwapUsesThatReading() public {
         _readFirst();
         (, BlockReference.BlockReading memory first) = blockRef.stored();
         _setMid(MID + MID / 2_000);
@@ -173,14 +175,23 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(reading.mid, first.mid);
     }
 
-    function test_onePricePath_aRecentreFirst_theSwapUsesItsReading() public {
+    /// @dev The recentre stores a reading with no wake behind it. The swap wakes the makers and its
+    /// reading replaces that one; the recentre and the swap still share one block reference.
+    function test_onePricePath_aRecentreFirst_theSwapsWokenReadingReplacesIt() public {
         vm.expectEmit(true, true, false, false, address(blockRef));
         emit ReadingStored(block.number, address(vault), 0, 0, 0);
         vault.recenter();
 
+        vm.expectEmit(true, true, false, false, address(blockRef));
+        emit ReadingStored(block.number, address(vault), 0, 0, 0);
+        _swap(true, 1_800e6);
+        assertEq(_swapsOf(1, MAKERS), MAKERS - 1, "a dust leg to each maker");
+        (, BlockReference.BlockReading memory reading) = blockRef.stored();
+        assertTrue(reading.woken);
+
+        // A swap after it, and a recentre, use that reading: nothing is stored again.
         vm.recordLogs();
         _swap(true, 1_800e6);
-        assertEq(_swapsOf(0, MAKERS), 1, "no dust");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
             assertTrue(logs[i].emitter != address(blockRef), "the block reference stored nothing more");
@@ -228,9 +239,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
     }
 
     function test_maker_burnsGas_costsOneLegAndIsSkipped() public {
-        uint256 gasBefore = gasleft();
-        _assertSkipped(MockMaker.Mode.BurnGas);
-        assertLt(gasBefore - gasleft(), LEG_GAS + 1_200_000);
+        assertLt(_assertSkipped(MockMaker.Mode.BurnGas), LEG_GAS + 1_200_000);
     }
 
     function test_maker_revertsWithOversizedData_isSkipped() public {
@@ -261,7 +270,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
             _swap(false, 1 ether);
             assertFalse(makers[0].reenterOk());
             assertEq(bytes4(makers[0].reenterResult()), errors[i]);
-            assertEq(makers[0].swaps(), i + 1, "the leg fills");
+            assertEq(makers[0].swaps(), 1, "the leg fills");
         }
 
         // A swap of this pool straight at the PoolManager, which is unlocked: the vault's lock.

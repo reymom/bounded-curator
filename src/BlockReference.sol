@@ -13,22 +13,35 @@ interface IReferenceConfig {
     function config() external view returns (uint16 maxDeviationBps, uint8 minVenues, uint32 venueGasLimit);
 }
 
+/// @notice The venues of a `PropAmmReference`, as its `venues` getter returns them.
+interface IReferenceVenues {
+    function venues() external view returns (address[] memory);
+}
+
 /// @title BlockReference
 /// @notice The first reading of a price reference in each block, kept for every caller in that block.
 ///
 /// Bound at deployment to one reference, a `PropAmmReference`. A reading is written only by reading
-/// that reference in the block being executed: `wakeAndRead` sells to the makers first and then reads
-/// it, `read` and `tryRead` read it plainly, and each stores what it returns when the reference
-/// forms. Nothing else writes a price. A stored reading is served to every later caller in its block,
-/// who pays neither the wake nor the read again, and to nobody after it.
+/// that reference in the block being executed: `wakeAndRead` and `wakeAndReadWithQuote` sell to the
+/// makers first and then read it, `read` and `tryRead` read it plainly, and each stores what it
+/// returns when the reference forms. Nothing else writes a price. A stored reading is served to every
+/// later caller in its block, who pays neither the wake nor the read again, and to nobody after it.
+///
+/// A reading is woken when the sales before it went to every venue of the reference, each for at
+/// least `minWakeBase` of the base token or `minWakeQuote` of the quote token: every maker was a
+/// taker in this block before the reference read its price. A plain read stores an unwoken one.
+/// A woken reading replaces an unwoken one of the same block, and nothing else replaces a stored
+/// reading. The sales run inside this contract's lock, which every call out holds, so a maker
+/// cannot read or store while they run. Whoever relies on makers having been woken (the aggregator
+/// vault's gate does) asks for `woken`.
 ///
 /// What it does not stop:
 /// - A stored reading is the reference's state at the first read in the block, not after later
 ///   transactions in it. A maker whose quote lands later in the block is not in it, and a later
-///   wake changes nothing.
-/// - Whoever reads first picks the moment, and with `wakeAndRead` which makers are sold to and how
-///   much. The reading is still the reference's own answer at that moment: its quorum, its median
-///   and its outlier filter, and whatever they let through.
+///   wake changes nothing once the reading is woken.
+/// - Whoever wakes first picks the moment, how much is sold above the minimum and who pays. The
+///   reading is still the reference's own answer at that moment: its quorum, its median and its
+///   outlier filter, and whatever they let through.
 /// - A block without a reading stays without one until somebody reads and the reference forms.
 ///   No reading is carried over from an earlier block.
 ///
@@ -56,21 +69,25 @@ contract BlockReference is IPriceReference, MakerWake {
     /// @param venuesUsed Venues behind the reading.
     /// @param wokenMask Bit i is set when the wake that preceded the read sold to the i-th maker it
     /// named. Zero for a reading taken without a wake.
+    /// @param woken Whether the wake sold to every venue of the reference, each for at least the
+    /// minimum. False for a plain read.
     struct BlockReading {
         uint256 blockNumber;
         uint256 mid;
         uint160 sqrtPriceX96;
         uint256 venuesUsed;
         uint256 wokenMask;
+        bool woken;
     }
 
     /// @dev The last stored reading, in four slots: the mid, then the block, the sqrt price, the
-    /// venue count and the mask packed in one, then the reference's best bid and ask.
+    /// venue count, the woken flag and the mask packed in one, then the reference's best bid and ask.
     struct Stored {
         uint256 mid;
         uint48 blockNumber;
         uint160 sqrtPriceX96;
-        uint16 venuesUsed;
+        uint8 venuesUsed;
+        bool woken;
         uint32 wokenMask;
         uint256 bestBid;
         uint256 bestAsk;
@@ -97,6 +114,10 @@ contract BlockReference is IPriceReference, MakerWake {
     IPriceReference public immutable priceReference;
     /// @notice Least gas left at the start of a read that may store, fixed at deployment.
     uint256 public immutable minReadGas;
+    /// @notice Least a wake sells to each venue, in the base token, for the reading to count as woken.
+    uint256 public immutable minWakeBase;
+    /// @notice The same in the quote token.
+    uint256 public immutable minWakeQuote;
     /// @inheritdoc IPriceReference
     address public immutable base;
     /// @inheritdoc IPriceReference
@@ -144,10 +165,15 @@ contract BlockReference is IPriceReference, MakerWake {
     }
 
     /// @param minReadGas_ For a `PropAmmReference`, at least two quote calls per venue at its
-    /// `venueGasLimit`, each with the 64th a call keeps back, plus the reference's own work.
-    constructor(IPriceReference priceReference_, uint256 minReadGas_) {
+    /// `venueGasLimit`, each with the 64th a call keeps back, plus the reference's own work. At
+    /// least the gas of one sale of a wake and the 64th a call keeps back, so that a read that
+    /// stores follows sales that each had their full allowance.
+    /// @param minWakeBase_ See `minWakeBase`.
+    /// @param minWakeQuote_ See `minWakeQuote`.
+    constructor(IPriceReference priceReference_, uint256 minReadGas_, uint256 minWakeBase_, uint256 minWakeQuote_) {
         priceReference = priceReference_;
         minReadGas = minReadGas_;
+        (minWakeBase, minWakeQuote) = (minWakeBase_, minWakeQuote_);
         base = priceReference_.base();
         quote = priceReference_.quote();
         _baseIsToken0 = base < quote;
@@ -162,9 +188,11 @@ contract BlockReference is IPriceReference, MakerWake {
     /// @notice Sells `amount` of the base token (`sellBase`) or of the quote token to each of `venues`,
     /// paid by the caller, then reads the reference and stores the reading for this block.
     /// @dev A sale that fails, or delivers less than `minAmountOut`, is skipped and undone. When the
-    /// block already has a reading, it is returned and nothing is sold. When the reference does not
-    /// form after the sales, `ok` is false, the sales stand, and `reading` carries only the mask: a
-    /// caller that wants nothing sold without a reading reverts.
+    /// block already has a woken reading, it is returned and nothing is sold. When it has an unwoken
+    /// one, the sales are made, and the reading they wake replaces it if they went to every venue of
+    /// the reference. When the reference does not form after the sales, `ok` is false, the sales
+    /// stand, and `reading` carries only the mask: a caller that wants nothing sold without a
+    /// reading reverts.
     /// @param venues The makers, in order; bit i of the mask stands for `venues[i]`.
     /// @param minAmountOut The least the caller accepts from each maker for `amount`.
     function wakeAndRead(address[] calldata venues, bool sellBase, uint256 amount, uint256 minAmountOut)
@@ -172,15 +200,74 @@ contract BlockReference is IPriceReference, MakerWake {
         nonReentrant
         returns (bool ok, BlockReading memory reading)
     {
-        (ok, reading) = _stored();
-        if (ok) return (ok, reading);
+        bool had;
+        (had, reading) = _stored();
+        if (had && reading.woken) return (true, reading);
         if (venues.length > MAX_WAKE_VENUES) revert TooManyVenues();
 
+        // An unwoken reading is only replaced by a woken one: nothing is sold for a wake that
+        // cannot be one.
+        bool eligible = amount >= (sellBase ? minWakeBase : minWakeQuote) && _coversReference(venues, type(uint256).max);
+        if (had && !eligible) return (true, reading);
+
         (address tokenIn, address tokenOut) = sellBase ? (base, quote) : (quote, base);
-        uint256 wokenMask = _wake(venues, tokenIn, tokenOut, amount, minAmountOut);
-        (ok,) = _readAndStore(wokenMask);
+        (uint256 wokenMask,) = _wake(venues, tokenIn, tokenOut, amount, minAmountOut);
+        bool woken = eligible && _coversReference(venues, wokenMask);
+        if (had && !woken) return (true, reading);
+
+        (ok,) = _readAndStore(wokenMask, woken);
         if (ok) (ok, reading) = _stored();
-        else reading.wokenMask = wokenMask;
+        else if (!had) reading.wokenMask = wokenMask;
+        else ok = true;
+    }
+
+    /// @notice The reading of this block and the best quotes for selling `amountIn` of `tokenIn`
+    /// (the base or the quote token) for the other one, after a wake of the caller's own: `dust` of
+    /// `tokenIn` is sold to every venue of the reference, paid by the caller, and the quotes are
+    /// for what is left of `amountIn`.
+    /// @dev The caller pays the sales from its balance of `tokenIn` and receives what the makers pay.
+    /// Nothing is sold when `dust` is zero, when the block already has a woken reading, or when
+    /// `dust` for every venue is more than `amountIn`. After the sales the reading is the stored
+    /// one, or the reference read now; a woken reading replaces an unwoken one, and the reading
+    /// is stored woken only when every sale filled and `dust` is at least the minimum.
+    /// @return ok False when the block has no reading and the reference does not form.
+    /// @return reading The block's reading.
+    /// @return best Empty when no venue quoted the size.
+    /// @return sold How many sales filled.
+    /// @return paid What the makers paid the caller in all.
+    function wakeAndReadWithQuote(address tokenIn, uint256 amountIn, uint256 dust)
+        external
+        nonReentrant
+        returns (bool ok, BlockReading memory reading, Quote memory best, uint256 sold, uint256 paid)
+    {
+        if (tokenIn != base && tokenIn != quote) revert InvalidPair();
+        uint256 wokenMask;
+        bool woken;
+        (wokenMask, sold, paid, woken) = _wakeEvery(tokenIn, amountIn, dust);
+        (ok, reading, best,) = _readWithQuote(tokenIn, amountIn - sold * dust, wokenMask, woken);
+    }
+
+    /// @dev The sales of `wakeAndReadWithQuote`: `dust` of `tokenIn` to every venue of the reference,
+    /// unless the block already has a woken reading or `dust` for every venue is more than `amountIn`.
+    /// @return wokenMask Bit i is set when the sale to the i-th venue of the reference filled.
+    /// @return sold How many sales filled.
+    /// @return paid What the makers paid the caller in all.
+    /// @return woken Whether every sale filled and `dust` is at least the minimum.
+    function _wakeEvery(address tokenIn, uint256 amountIn, uint256 dust)
+        internal
+        returns (uint256 wokenMask, uint256 sold, uint256 paid, bool woken)
+    {
+        (bool had, BlockReading memory current) = _stored();
+        if (had && current.woken) return (0, 0, 0, false);
+        address[] memory venues = _referenceVenues();
+        uint256 n = venues.length;
+        if (dust == 0 || n == 0 || n > MAX_WAKE_VENUES || dust * n > amountIn) return (0, 0, 0, false);
+
+        (wokenMask, paid) = _wake(venues, tokenIn, tokenIn == base ? quote : base, dust, 1);
+        for (uint256 i; i < n; ++i) {
+            if (wokenMask >> i & 1 == 1) ++sold;
+        }
+        woken = sold == n && dust >= (tokenIn == base ? minWakeBase : minWakeQuote);
     }
 
     /// @notice The reading of this block: the stored one, or else a plain read of the reference,
@@ -189,7 +276,7 @@ contract BlockReference is IPriceReference, MakerWake {
     function read() external nonReentrant returns (bool ok, BlockReading memory reading) {
         (ok, reading) = _stored();
         if (ok) return (ok, reading);
-        (ok,) = _readAndStore(0);
+        (ok,) = _readAndStore(0, false);
         if (ok) (ok, reading) = _stored();
     }
 
@@ -210,8 +297,18 @@ contract BlockReference is IPriceReference, MakerWake {
         returns (bool ok, BlockReading memory reading, Quote memory best, bool wasStored)
     {
         if (tokenIn != base && tokenIn != quote) revert InvalidPair();
+        return _readWithQuote(tokenIn, amountIn, 0, false);
+    }
+
+    /// @dev `readWithQuote`, with the reading stored under `wokenMask` and `woken` when the block
+    /// has none, or has an unwoken one and this is woken.
+    function _readWithQuote(address tokenIn, uint256 amountIn, uint256 wokenMask, bool woken)
+        internal
+        returns (bool ok, BlockReading memory reading, Quote memory best, bool wasStored)
+    {
         (wasStored, reading) = _stored();
-        if (wasStored && _quoteVenues.blockNumber == block.number) {
+        bool replace = wasStored && !reading.woken && woken;
+        if (wasStored && !replace && _quoteVenues.blockNumber == block.number) {
             return (true, reading, _askKept(reading.mid, tokenIn, amountIn), true);
         }
 
@@ -224,8 +321,11 @@ contract BlockReference is IPriceReference, MakerWake {
             (ok, fresh, asked) = (ok_, fresh_, asked_);
         } catch {}
 
-        if (!wasStored) {
-            if (!ok || !_store(fresh, 0)) return (false, reading, best, false);
+        if (!wasStored || replace) {
+            if (!ok || !_store(fresh, wokenMask, woken)) {
+                // A reading the block already has stays; the reference no longer forms for it.
+                return (wasStored, reading, best, wasStored);
+            }
             (, reading) = _stored();
         } else if (!ok) {
             // The block keeps its reading; the reference no longer forms, so nobody quotes the size.
@@ -260,8 +360,9 @@ contract BlockReference is IPriceReference, MakerWake {
     /// that state how old their price is; nothing that moves funds reads it.
     function lastReading() external view returns (BlockReading memory) {
         Stored storage stored_ = _last;
-        return
-            BlockReading(stored_.blockNumber, stored_.mid, stored_.sqrtPriceX96, stored_.venuesUsed, stored_.wokenMask);
+        return BlockReading(
+            stored_.blockNumber, stored_.mid, stored_.sqrtPriceX96, stored_.venuesUsed, stored_.wokenMask, stored_.woken
+        );
     }
 
     /// @inheritdoc IPriceReference
@@ -272,7 +373,7 @@ contract BlockReference is IPriceReference, MakerWake {
         if (last.blockNumber == block.number && last.sqrtPriceX96 != 0) {
             return (true, Reading(last.mid, last.bestBid, last.bestAsk, last.venuesUsed));
         }
-        return _readAndStore(0);
+        return _readAndStore(0, false);
     }
 
     /// @inheritdoc IPriceReference
@@ -293,12 +394,13 @@ contract BlockReference is IPriceReference, MakerWake {
         Stored storage last = _last;
         // A stored price is never zero: it is how an empty slot is told from a reading.
         if (last.blockNumber != block.number || last.sqrtPriceX96 == 0) return (false, reading);
-        return (true, BlockReading(block.number, last.mid, last.sqrtPriceX96, last.venuesUsed, last.wokenMask));
+        return
+            (true, BlockReading(block.number, last.mid, last.sqrtPriceX96, last.venuesUsed, last.wokenMask, last.woken));
     }
 
     /// @dev Reads the reference and stores the reading when it forms and its mid is a price a pool can
     /// hold. A reference that reverts has not formed.
-    function _readAndStore(uint256 wokenMask) internal returns (bool ok, Reading memory reading) {
+    function _readAndStore(uint256 wokenMask, bool woken) internal returns (bool ok, Reading memory reading) {
         if (gasleft() < minReadGas) revert ReadGasTooLow(gasleft(), minReadGas);
         try priceReference.tryRead() returns (bool ok_, Reading memory reading_) {
             (ok, reading) = (ok_, reading_);
@@ -306,23 +408,46 @@ contract BlockReference is IPriceReference, MakerWake {
             return (false, reading);
         }
         if (!ok) return (false, reading);
-        ok = _store(reading, wokenMask);
+        ok = _store(reading, wokenMask, woken);
     }
 
     /// @dev Stores a reading the reference formed, when its mid is a price a pool can hold.
-    function _store(Reading memory reading, uint256 wokenMask) internal returns (bool) {
+    function _store(Reading memory reading, uint256 wokenMask, bool woken) internal returns (bool) {
         uint160 sqrtPriceX96 = ReferencePrice.toSqrtPriceX96(reading.mid, _baseIsToken0);
-        if (sqrtPriceX96 == 0 || reading.venuesUsed > type(uint16).max) return false;
+        if (sqrtPriceX96 == 0 || reading.venuesUsed > type(uint8).max) return false;
         _last = Stored({
             mid: reading.mid,
             blockNumber: uint48(block.number),
             sqrtPriceX96: sqrtPriceX96,
-            venuesUsed: uint16(reading.venuesUsed),
+            venuesUsed: uint8(reading.venuesUsed),
+            woken: woken,
             wokenMask: uint32(wokenMask),
             bestBid: reading.bestBid,
             bestAsk: reading.bestAsk
         });
         emit ReadingStored(block.number, msg.sender, reading.mid, reading.venuesUsed, wokenMask);
+        return true;
+    }
+
+    /// @dev The reference's venues; none when it does not list them.
+    function _referenceVenues() internal view returns (address[] memory venues) {
+        try IReferenceVenues(address(priceReference)).venues() returns (address[] memory venues_) {
+            venues = venues_;
+        } catch {}
+    }
+
+    /// @dev Whether the sales marked in `wokenMask` went to every venue of the reference: each of the
+    /// reference's venues is one of the `venues` whose bit is set.
+    function _coversReference(address[] calldata venues, uint256 wokenMask) internal view returns (bool) {
+        address[] memory all = _referenceVenues();
+        if (all.length == 0) return false;
+        for (uint256 j; j < all.length; ++j) {
+            bool found;
+            for (uint256 i; i < venues.length && !found; ++i) {
+                found = wokenMask >> i & 1 == 1 && venues[i] == all[j];
+            }
+            if (!found) return false;
+        }
         return true;
     }
 

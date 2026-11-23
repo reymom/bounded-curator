@@ -243,13 +243,20 @@ contract Deploy is Script {
 
     /// @dev `BLOCK_REFERENCE` when set, which must read `priceReference`; a new one otherwise, whose
     /// reads start with enough gas for two quotes per venue at the reference's `venueGasLimit`, the
-    /// 64th each call keeps back and 200,000 for the rest (`BLOCK_REFERENCE_MIN_GAS` overrides it).
+    /// 64th each call keeps back and 200,000 for the rest (`BLOCK_REFERENCE_MIN_GAS` overrides it),
+    /// and whose wakes count from the dust the aggregator vault sells (`DUST_WETH`, `DUST_USDC`).
     function _blockReference(PropAmmReference priceReference) internal returns (BlockReference blockReference) {
         blockReference = BlockReference(vm.envOr("BLOCK_REFERENCE", address(0)));
         if (address(blockReference) == address(0)) {
             (,, uint32 venueGasLimit) = priceReference.config();
             uint256 minReadGas = priceReference.venues().length * 2 * uint256(venueGasLimit) * 64 / 63 + 200_000;
-            return new BlockReference(priceReference, vm.envOr("BLOCK_REFERENCE_MIN_GAS", minReadGas));
+            // A wake counts when it sells the dust the aggregator vault sells, of WETH or of USDC.
+            return new BlockReference(
+                priceReference,
+                vm.envOr("BLOCK_REFERENCE_MIN_GAS", minReadGas),
+                vm.envOr("DUST_WETH", uint256(0.00005 ether)),
+                vm.envOr("DUST_USDC", uint256(0.1e6))
+            );
         }
         if (address(blockReference.priceReference()) != address(priceReference)) revert BlockReferenceMismatch();
     }

@@ -178,7 +178,7 @@ contract RebalanceHelper is IUnlockCallback, MakerWake {
     function _wake(Wake calldata wake) internal returns (uint256 wokenMask) {
         if (wake.venues.length == 0) return 0;
         (address tokenIn, address tokenOut) = wake.sellBase ? (base, quote) : (quote, base);
-        wokenMask = _wake(wake.venues, tokenIn, tokenOut, wake.amount, wake.minAmountOut);
+        (wokenMask,) = _wake(wake.venues, tokenIn, tokenOut, wake.amount, wake.minAmountOut);
         emit Woken(msg.sender, wokenMask);
     }
 

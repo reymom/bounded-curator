@@ -6,6 +6,8 @@ import {BeforeSwapDelta, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/Bef
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 import {RecenteringVaultHook} from "./RecenteringVaultHook.sol";
 import {AggregatorLib} from "./libraries/AggregatorLib.sol";
@@ -16,13 +18,16 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 ///
 /// One price path. The vault's `BlockReference` gives the swap path the same reading of the block
 /// that `recenter` and the curator's intents use, and whichever of them comes first in a block
-/// takes it. A swap that comes first sells a dust amount of its input to every maker before the
-/// reference is read. A swap without a reading of its own block reverts `NoFreshPrice`: the
-/// pool's liquidity is never a fallback for a missing price.
+/// takes it. A swap sells a dust amount of its input to every maker before the reference is read
+/// whenever the block's reading was not taken after such a wake: a reading stored by a plain read,
+/// or by a recentre, is replaced by the swap's. The wake runs inside the block reference's lock.
+/// A swap without a reading of its own block reverts `NoFreshPrice`: the pool's liquidity is never
+/// a fallback for a missing price.
 ///
-/// The pool's liquidity, which is the vault's position, trades only when the pool's price is
-/// already on the side of that reading's mid the swap moves it towards, so it never trades through
-/// the mid. Everything else goes to the makers. See `AggregatorLib`.
+/// The pool's liquidity, which is the vault's position, trades only on a reading taken after a
+/// wake of every maker, and only when the pool's price is already on the side of that reading's
+/// mid the swap moves it towards, so it never trades through the mid. Everything else goes to the
+/// makers. See `AggregatorLib`.
 ///
 /// `recenter` differs from the recentering vault's in one rule. Swaps of this pool leave its
 /// price on the far side of the mid and nothing trades it back, so a recentre does not ask the
@@ -50,6 +55,8 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// is held for the whole of `beforeSwap`: a maker called during a swap cannot deposit, withdraw,
 /// rebalance, recentre or swap this pool.
 contract AggregatorVaultHook is RecenteringVaultHook {
+    using SafeERC20 for IERC20;
+
     /// @notice What the swap path is deployed with. Nobody can change it.
     /// @param lpShareBps The depositors' share of what the makers pay in a swap, in basis points:
     /// 2 at most. It is taken from the swapper's output and donated to the vault's position.
@@ -77,13 +84,22 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     constructor(Params memory p, int24 recenterHalfWidth_, int24 recenterMinDrift_, Aggregation memory a)
         RecenteringVaultHook(p, recenterHalfWidth_, recenterMinDrift_)
     {
-        // A read that may store starts with `minReadGas` left. When that is at least a leg's gas
-        // and the 64th its call keeps back, every dust leg before the read had its full
+        // A read that may store starts with `minReadGas` left. When that is at least a sale's gas
+        // and the 64th its call keeps back, every dust sale before the read had its full
         // allowance: a swap sent with little gas cannot have the reading formed from fewer makers.
+        // The same holds for a maker leg's gas.
+        uint256 minReadGas = blockReference.minReadGas();
+        // The dust of the base token and of the quote token must be what makes a wake count.
+        (uint256 baseDust, uint256 quoteDust) =
+            blockReference.base() == Currency.unwrap(p.currency0) ? (a.dust0, a.dust1) : (a.dust1, a.dust0);
         if (
             a.lpShareBps > MAX_LP_SHARE_BPS || a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0 || a.recenterPoolBound == 0
-                || blockReference.minReadGas() < a.legGas * 64 / 63
+                || minReadGas < a.legGas * 64 / 63 || minReadGas < blockReference.WAKE_GAS() * 64 / 63
+                || baseDust < blockReference.minWakeBase() || quoteDust < blockReference.minWakeQuote()
         ) revert InvalidAggregation();
+        // The block reference sells the dust of a wake from the vault's balance.
+        IERC20(Currency.unwrap(p.currency0)).forceApprove(address(blockReference), type(uint256).max);
+        IERC20(Currency.unwrap(p.currency1)).forceApprove(address(blockReference), type(uint256).max);
         _aggregation = AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound);
     }
 

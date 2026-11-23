@@ -30,6 +30,7 @@ abstract contract MakerWake {
     /// @notice One sale of a wake. Only this contract calls it, so that a failing sale is undone on
     /// its own.
     /// @dev The payer is always the caller of the wake: this contract passes it, nobody else can.
+    /// @return received What the payer's balance of `tokenOut` rose by.
     function sellToVenue(
         address payer,
         address venue,
@@ -37,27 +38,33 @@ abstract contract MakerWake {
         address tokenOut,
         uint256 amount,
         uint256 minAmountOut
-    ) external {
+    ) external returns (uint256 received) {
         if (msg.sender != address(this)) revert OnlySelf();
         uint256 before = IERC20(tokenOut).balanceOf(payer);
         IERC20(tokenIn).safeTransferFrom(payer, venue, amount);
         IPropAMM(venue).swap(tokenIn, tokenOut, amount, minAmountOut, payer, block.timestamp);
         // A venue's own `minAmountOut` check is its word; the balance is the fact.
-        uint256 received = IERC20(tokenOut).balanceOf(payer) - before;
+        received = IERC20(tokenOut).balanceOf(payer) - before;
         if (received < minAmountOut) revert WakeShortfall(received);
     }
 
     /// @dev Sells `amount` of `tokenIn` to each of `venues` in turn, paid by the caller, who accepts
     /// no less than `minAmountOut` of `tokenOut` from each. A sale that fails is skipped.
     /// @return wokenMask Bit i is set when the sale to `venues[i]` filled.
-    function _wake(address[] calldata venues, address tokenIn, address tokenOut, uint256 amount, uint256 minAmountOut)
+    /// @return paid What the makers paid the caller in all.
+    function _wake(address[] memory venues, address tokenIn, address tokenOut, uint256 amount, uint256 minAmountOut)
         internal
-        returns (uint256 wokenMask)
+        returns (uint256 wokenMask, uint256 paid)
     {
         uint256 n = venues.length;
         for (uint256 i; i < n; ++i) {
-            try this.sellToVenue{gas: WAKE_GAS}(msg.sender, venues[i], tokenIn, tokenOut, amount, minAmountOut) {
+            try this.sellToVenue{gas: WAKE_GAS}(
+                msg.sender, venues[i], tokenIn, tokenOut, amount, minAmountOut
+            ) returns (
+                uint256 received
+            ) {
                 wokenMask |= 1 << i;
+                paid += received;
             } catch {}
         }
     }

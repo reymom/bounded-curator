@@ -40,6 +40,8 @@ contract BlockReferenceTest is Test {
     uint256 constant MID = 1800e6;
     uint256 constant WAKE_AMOUNT = 0.0001 ether;
     uint256 constant READ_GAS = 1_000_000;
+    uint256 constant MIN_WAKE_BASE = WAKE_AMOUNT;
+    uint256 constant MIN_WAKE_QUOTE = 0.18e6;
     /// @dev What one honest maker pays for a wake sale at its bid, one bp under MID.
     uint256 constant WAKE_OUT = WAKE_AMOUNT * (MID - MID / 10_000) / 1e18;
 
@@ -58,7 +60,7 @@ contract BlockReferenceTest is Test {
         weth = new MockERC20("Wrapped Ether", "WETH", 18);
         usdc = new MockERC20("USD Coin", "USDC", 6);
         ref = new MockReference(address(weth), address(usdc), MID);
-        blockRef = new BlockReference(ref, READ_GAS);
+        blockRef = new BlockReference(ref, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE);
         weth.mint(keeper, 1_000 ether);
         usdc.mint(keeper, 1_000_000e6);
         vm.startPrank(keeper);
@@ -229,6 +231,145 @@ contract BlockReferenceTest is Test {
         // The mask stays with the reading for the rest of the block.
         (, BlockReference.BlockReading memory again) = blockRef.read();
         _assertReading(again, MID, 7);
+    }
+
+    //----------------------//
+    // Woken readings       //
+    //----------------------//
+
+    /// @dev The reference lists three venues. A wake that sold the minimum to each of them stores
+    /// a woken reading; a plain read, a wake of fewer venues, a wake below the minimum and a wake
+    /// in which one sale failed store one that is not.
+    function test_woken_onlyAWakeOfEveryVenueForTheMinimumCounts() public {
+        (address[] memory list, MockVenue[] memory venues) = _makers(3);
+        ref.setVenues(list);
+
+        (, BlockReference.BlockReading memory reading) = blockRef.read();
+        assertFalse(reading.woken, "a plain read");
+
+        vm.roll(block.number + 1);
+        address[] memory two = new address[](2);
+        (two[0], two[1]) = (list[0], list[1]);
+        vm.prank(keeper);
+        (, reading) = blockRef.wakeAndRead(two, true, WAKE_AMOUNT, WAKE_OUT);
+        assertFalse(reading.woken, "two of three venues");
+
+        vm.roll(block.number + 1);
+        vm.prank(keeper);
+        (, reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT - 1, 0);
+        assertFalse(reading.woken, "below the minimum");
+
+        vm.roll(block.number + 1);
+        venues[2].setSwapReverts(true);
+        vm.prank(keeper);
+        (, reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+        assertFalse(reading.woken, "a sale failed");
+        assertEq(reading.wokenMask, 3);
+
+        vm.roll(block.number + 1);
+        venues[2].setSwapReverts(false);
+        vm.prank(keeper);
+        (, reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+        assertTrue(reading.woken);
+        assertEq(reading.wokenMask, 7);
+    }
+
+    /// @dev A woken reading replaces an unwoken one of its block, once; nothing replaces a woken one.
+    function test_woken_replacesAnUnwokenReadingAndNothingReplacesAWokenOne() public {
+        (address[] memory list,) = _makers(3);
+        ref.setVenues(list);
+        blockRef.read();
+        ref.setMid(MID + 1e6);
+
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+        assertTrue(ok);
+        assertTrue(reading.woken);
+        assertEq(reading.mid, MID + 1e6, "the woken reading replaced the unwoken one");
+
+        ref.setMid(MID + 2e6);
+        vm.prank(keeper);
+        (, reading) = blockRef.wakeAndRead(list, true, WAKE_AMOUNT, WAKE_OUT);
+        assertEq(reading.mid, MID + 1e6, "a woken reading stays");
+        (, reading) = blockRef.read();
+        assertEq(reading.mid, MID + 1e6);
+    }
+
+    /// @dev A wake that cannot be woken sells nothing when the block already has a reading.
+    function test_woken_aWakeThatCannotBeOneSellsNothingOverAReading() public {
+        (address[] memory list,) = _makers(3);
+        ref.setVenues(list);
+        blockRef.read();
+        address[] memory two = new address[](2);
+        (two[0], two[1]) = (list[0], list[1]);
+        uint256 wethBefore = weth.balanceOf(keeper);
+
+        vm.prank(keeper);
+        blockRef.wakeAndRead(two, true, WAKE_AMOUNT, WAKE_OUT);
+        vm.prank(keeper);
+        blockRef.wakeAndRead(list, true, WAKE_AMOUNT - 1, 0);
+
+        assertEq(weth.balanceOf(keeper), wethBefore);
+    }
+
+    /// @dev The caller's own wake with its quotes: the dust is sold to every venue of the reference
+    /// and the quotes are for what is left.
+    function test_wakeAndReadWithQuote_sellsDustToEveryVenueOfTheReference() public {
+        (address[] memory list,) = _makers(3);
+        ref.setVenues(list);
+        ref.setSwapVenue(list[0], 3);
+        uint256 amountIn = 1 ether;
+        (uint256 wethBefore, uint256 usdcBefore) = (weth.balanceOf(keeper), usdc.balanceOf(keeper));
+
+        vm.prank(keeper);
+        (
+            bool ok,
+            BlockReference.BlockReading memory reading,
+            IPriceReference.Quote memory best,
+            uint256 sold,
+            uint256 paid
+        ) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT);
+
+        assertTrue(ok);
+        assertTrue(reading.woken);
+        assertEq(reading.wokenMask, 7);
+        assertEq(sold, 3);
+        assertEq(paid, 3 * WAKE_OUT);
+        assertEq(wethBefore - weth.balanceOf(keeper), 3 * WAKE_AMOUNT);
+        assertEq(usdc.balanceOf(keeper) - usdcBefore, 3 * WAKE_OUT);
+        assertEq(best.venue, list[0]);
+        assertEq(best.amountOut, (amountIn - 3 * WAKE_AMOUNT) * (MID - MID / 10_000) / 1e18, "for what is left");
+
+        // The block has a woken reading: no more sales.
+        vm.prank(keeper);
+        (,,, sold,) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT);
+        assertEq(sold, 0);
+    }
+
+    function test_wakeAndReadWithQuote_aSizeSmallerThanTheDustForEveryVenueSellsNone() public {
+        (address[] memory list,) = _makers(3);
+        ref.setVenues(list);
+        vm.prank(keeper);
+        (bool ok, BlockReference.BlockReading memory reading,, uint256 sold,) =
+            blockRef.wakeAndReadWithQuote(address(weth), 3 * WAKE_AMOUNT - 1, WAKE_AMOUNT);
+        assertTrue(ok);
+        assertEq(sold, 0);
+        assertFalse(reading.woken);
+    }
+
+    /// @dev A maker called during the caller's wake cannot read or store.
+    function test_wakeAndReadWithQuote_aMakerCalledDuringTheWakeCannotStore() public {
+        (address[] memory list, MockVenue[] memory venues) = _makers(3);
+        ref.setVenues(list);
+        venues[1].setReentry(address(blockRef), abi.encodeCall(blockRef.read, ()));
+
+        vm.prank(keeper);
+        blockRef.wakeAndReadWithQuote(address(weth), 1 ether, WAKE_AMOUNT);
+
+        assertEq(bytes4(venues[1].reenterResult()), BlockReference.Reentrancy.selector);
+        (, BlockReference.BlockReading memory reading) = blockRef.stored();
+        assertTrue(reading.woken);
+        assertEq(reading.wokenMask, 7);
     }
 
     /// @dev A maker whose swap reverts, and one that delivers less than the caller accepts, are
@@ -411,7 +552,7 @@ contract BlockReferenceTest is Test {
         }
         PropAmmReference propRef =
             new PropAmmReference(address(weth), address(usdc), 1 ether, list, PropAmmReference.Config(50, 3, 300_000));
-        over = new BlockReference(propRef, READ_GAS);
+        over = new BlockReference(propRef, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE);
     }
 
     function _calls(MockVenue[] memory venues) internal view returns (uint256 total) {

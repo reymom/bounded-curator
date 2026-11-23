@@ -56,6 +56,11 @@ contract MockMaker is IPropAMM {
         ask = ask_;
     }
 
+    /// @dev Forgets the swaps so far: for a test that counts what came after its set-up.
+    function resetSwaps() external {
+        swaps = 0;
+    }
+
     function setPrices(uint256 bid_, uint256 ask_) external {
         bid = bid_;
         ask = ask_;
