@@ -74,3 +74,31 @@ The live vault: `deploy` (the hook, its pool and the helper, reusing the referen
 measured, with a share cap worth about 300 USD by default), `deposit --usdc <amount>` (wraps the WETH the
 range needs), `status`, `withdraw`. Signs with the project keystore; `LIVE_RPC`, `LIVE_UNLOCKED` and
 `LIVE_DIR` rehearse it on an anvil fork.
+
+## `aggregator_run.py`
+
+The first mainnet run of the aggregator vault, after `runAggregator()`: `deployment` reads the addresses
+from the broadcast file, `approve` and `deposit` are ordinary transactions, `recenter` and `swap` go to
+Titan's builder as a bundle, block after block, until included (a bundle with a reverting transaction is
+left out of the block and costs nothing), and `verify` decodes the swap. Everything is signed through
+`--keystore` and `--password-file`; the key is never read.
+
+```
+python3 script/aggregator_run.py deploy --env RECENTER_HALF_WIDTH=300 --env RECENTER_MIN_DRIFT=0 \
+    --env RECENTER_POOL_BOUND=300                      # simulates; add --broadcast to send
+python3 script/aggregator_run.py deployment            # writes script/live/aggregator.json
+python3 script/aggregator_run.py info                  # pool, vault, wallet, is a recentre due
+python3 script/aggregator_run.py approve               # the missing approvals
+python3 script/aggregator_run.py deposit --usdc 2.8 --weth 0.0045
+python3 script/aggregator_run.py recenter --max-fee 0.7gwei                 # wakeAndRead, then recenter()
+python3 script/aggregator_run.py swap --weth-in 0.001 --max-fee 0.7gwei     # Universal Router swap
+python3 script/aggregator_run.py verify <swap tx>
+```
+
+`recenter --wake swap` puts the Universal Router swap first in the bundle, whose own wake forms the
+reading `recenter()` then takes: one wake instead of two. `--dry-run` prints the signed transactions
+without sending. `LIVE_RPC`, `LIVE_CHAIN_ID` and `LIVE_DIR` point it at an anvil fork, where `--route
+local --mine` hands the transactions to the node.
+
+`test/AggregatorLive.fork.t.sol` runs the same sequence on a fork at the block Titan built on
+`test/fixtures/titan_26478351.json`, and logs the gas of each step.
