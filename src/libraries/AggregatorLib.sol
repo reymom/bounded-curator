@@ -157,6 +157,9 @@ library AggregatorLib {
     /// @notice A maker left the vault's balance at the PoolManager other than a leg does: the
     /// input taken, at least `minAmountOut` of the output paid in.
     error LegShortfall(uint256 paid, uint256 minAmountOut);
+    /// @notice A maker left a balance open at the PoolManager in its own name, or changed another
+    /// one: that would revert the swap's unlock at its end, so its leg is undone instead.
+    error ForeignDelta();
 
     /// @notice The vault's unlock callback. Data of one word is a pool price: the pool, which must
     /// be empty, is moved to it by a swap of the vault's own. Anything else is `PositionLib`'s.
@@ -541,6 +544,7 @@ library AggregatorLib {
     ) external returns (uint256 paid) {
         int256 inBefore = manager.currencyDelta(address(this), currencyIn);
         int256 outBefore = manager.currencyDelta(address(this), currencyOut);
+        uint256 deltas = manager.getNonzeroDeltaCount();
 
         manager.take(currencyIn, venue, amountIn);
         manager.sync(currencyOut);
@@ -557,9 +561,19 @@ library AggregatorLib {
 
         int256 credited = manager.currencyDelta(address(this), currencyOut) - outBefore;
         if (credited > 0) paid = uint256(credited);
-        if (
-            paid < minAmountOut || paid > MAX_AMOUNT
-                || manager.currencyDelta(address(this), currencyIn) != inBefore - int256(amountIn)
-        ) revert LegShortfall(paid, minAmountOut);
+        int256 inAfter = manager.currencyDelta(address(this), currencyIn);
+        if (paid < minAmountOut || paid > MAX_AMOUNT || inAfter != inBefore - int256(amountIn)) {
+            revert LegShortfall(paid, minAmountOut);
+        }
+        // The balances open at the PoolManager are the ones there were, but for the vault's two,
+        // which are counted as they stand now.
+        int256 expected =
+            int256(deltas) + _open(inAfter) - _open(inBefore) + _open(credited + outBefore) - _open(outBefore);
+        if (int256(manager.getNonzeroDeltaCount()) != expected) revert ForeignDelta();
+    }
+
+    /// @dev 1 for a balance that is open, 0 for one that is not.
+    function _open(int256 delta) private pure returns (int256) {
+        return delta == 0 ? int256(0) : int256(1);
     }
 }

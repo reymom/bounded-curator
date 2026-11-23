@@ -255,7 +255,8 @@ contract Deploy is Script {
                 priceReference,
                 vm.envOr("BLOCK_REFERENCE_MIN_GAS", minReadGas),
                 vm.envOr("DUST_WETH", uint256(0.00005 ether)),
-                vm.envOr("DUST_USDC", uint256(0.1e6))
+                vm.envOr("DUST_USDC", uint256(0.1e6)),
+                IPoolManager(POOL_MANAGER)
             );
         }
         if (address(blockReference.priceReference()) != address(priceReference)) revert BlockReferenceMismatch();

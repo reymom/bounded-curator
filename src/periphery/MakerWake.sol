@@ -24,6 +24,8 @@ abstract contract MakerWake {
     uint256 public constant WAKE_GAS = 500_000;
 
     error OnlySelf();
+    /// @notice A call out left a balance open at the PoolManager that was not there before.
+    error ForeignDelta();
     /// @notice A maker delivered less than the caller accepts.
     error WakeShortfall(uint256 amountOut);
 
@@ -41,11 +43,21 @@ abstract contract MakerWake {
     ) external returns (uint256 received) {
         if (msg.sender != address(this)) revert OnlySelf();
         uint256 before = IERC20(tokenOut).balanceOf(payer);
+        uint256 deltas = _deltaCount();
         IERC20(tokenIn).safeTransferFrom(payer, venue, amount);
         IPropAMM(venue).swap(tokenIn, tokenOut, amount, minAmountOut, payer, block.timestamp);
         // A venue's own `minAmountOut` check is its word; the balance is the fact.
         received = IERC20(tokenOut).balanceOf(payer) - before;
         if (received < minAmountOut) revert WakeShortfall(received);
+        // While a PoolManager is unlocked a venue can also leave a balance open in its own name,
+        // which would revert the unlock at its end. The sale is undone instead.
+        if (_deltaCount() != deltas) revert ForeignDelta();
+    }
+
+    /// @dev The number of non-zero balances open at the PoolManager this contract guards a sale
+    /// against, zero when it guards none.
+    function _deltaCount() internal view virtual returns (uint256) {
+        return 0;
     }
 
     /// @dev Sells `amount` of `tokenIn` to each of `venues` in turn, paid by the caller, who accepts

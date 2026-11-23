@@ -238,6 +238,41 @@ contract AggregatorAttacksTest is AggregatorSetup {
         _assertSkipped(MockMaker.Mode.PayIntoInput);
     }
 
+    /// @dev It pays in full and takes one unit in its own name: both of the vault's checks pass, and
+    /// the PoolManager would revert the whole unlock at its end.
+    function test_maker_leavesADeltaOfItsOwn_isSkipped() public {
+        _assertSkipped(MockMaker.Mode.LeaveDelta);
+    }
+
+    /// @dev The same in a dust leg of the wake: the leg is undone, the other makers are sold to,
+    /// and the reading is not woken.
+    function test_maker_leavesADeltaInADustLeg_isSkipped() public {
+        makers[3].setMode(MockMaker.Mode.LeaveDelta);
+        BalanceDelta delta = _swap(true, 1_800e6);
+
+        assertEq(makers[3].swaps(), 0, "its leg is undone");
+        assertEq(makers[0].lastAmountIn(), 1_800e6 - 3 * DUST0);
+        assertEq(delta.amount0(), -int256(1_800e6));
+        (, BlockReference.BlockReading memory reading) = blockRef.stored();
+        assertFalse(reading.woken);
+        assertEq(reading.wokenMask, 7);
+    }
+
+    /// @dev A quote the maker is asked for while the PoolManager is unlocked takes one unit in its
+    /// own name: that quote is dropped, and the next venue fills.
+    function test_maker_aQuoteThatLeavesADelta_isDropped() public {
+        _readFirst();
+        _swap(false, 1 ether);
+        makers[0].setMode(MockMaker.Mode.QuoteLeavesDelta);
+        uint256 swaps0 = makers[0].swaps();
+
+        BalanceDelta delta = _swap(false, 1 ether);
+
+        assertEq(makers[0].swaps(), swaps0, "not asked to fill");
+        assertEq(makers[1].lastAmountIn(), 1 ether);
+        assertEq(delta.amount0(), int256(_net(_bidOf(1, 1 ether))));
+    }
+
     function test_maker_burnsGas_costsOneLegAndIsSkipped() public {
         assertLt(_assertSkipped(MockMaker.Mode.BurnGas), LEG_GAS + 1_200_000);
     }

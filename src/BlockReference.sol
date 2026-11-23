@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 
 import {IPriceReference} from "./interfaces/IPriceReference.sol";
 import {IPropAMM} from "./interfaces/IPropAMM.sol";
@@ -61,6 +63,8 @@ interface IReferenceVenues {
 /// Every entry point that calls out holds one lock, in transient storage, so a venue or a maker
 /// called during a read or a wake cannot read, wake or store through this contract.
 contract BlockReference is IPriceReference, MakerWake {
+    using TransientStateLibrary for IPoolManager;
+
     /// @notice One block's reading.
     /// @param blockNumber The block it was taken in.
     /// @param mid The reference's mid, quote per base, 1e18 scale.
@@ -114,6 +118,9 @@ contract BlockReference is IPriceReference, MakerWake {
     IPriceReference public immutable priceReference;
     /// @notice Least gas left at the start of a read that may store, fixed at deployment.
     uint256 public immutable minReadGas;
+    /// @notice The PoolManager whose open balances the sales and the size quotes are checked
+    /// against, or zero for none.
+    IPoolManager public immutable poolManager;
     /// @notice Least a wake sells to each venue, in the base token, for the reading to count as woken.
     uint256 public immutable minWakeBase;
     /// @notice The same in the quote token.
@@ -170,10 +177,18 @@ contract BlockReference is IPriceReference, MakerWake {
     /// stores follows sales that each had their full allowance.
     /// @param minWakeBase_ See `minWakeBase`.
     /// @param minWakeQuote_ See `minWakeQuote`.
-    constructor(IPriceReference priceReference_, uint256 minReadGas_, uint256 minWakeBase_, uint256 minWakeQuote_) {
+    /// @param poolManager_ See `poolManager`.
+    constructor(
+        IPriceReference priceReference_,
+        uint256 minReadGas_,
+        uint256 minWakeBase_,
+        uint256 minWakeQuote_,
+        IPoolManager poolManager_
+    ) {
         priceReference = priceReference_;
         minReadGas = minReadGas_;
         (minWakeBase, minWakeQuote) = (minWakeBase_, minWakeQuote_);
+        poolManager = poolManager_;
         base = priceReference_.base();
         quote = priceReference_.quote();
         _baseIsToken0 = base < quote;
@@ -489,9 +504,41 @@ contract BlockReference is IPriceReference, MakerWake {
         }
     }
 
+    /// @dev The number of non-zero balances open at the PoolManager, zero without one.
+    function _deltaCount() internal view override returns (uint256) {
+        return address(poolManager) == address(0) ? 0 : poolManager.getNonzeroDeltaCount();
+    }
+
+    /// @dev `_rawQuote`, and when the block reference guards a PoolManager, undone and dropped if it
+    /// left a balance open there: a quote taken while the manager is unlocked is a call into a
+    /// venue like a sale is. Zero when the quote fails.
+    function _quote(address venue, address tokenIn, address tokenOut, uint256 amountIn)
+        internal
+        returns (uint256 amountOut)
+    {
+        if (address(poolManager) == address(0)) return _rawQuote(venue, tokenIn, tokenOut, amountIn);
+        try this.checkedQuote{gas: venueGasLimit * 65 / 64 + 20_000}(venue, tokenIn, tokenOut, amountIn) returns (
+            uint256 amountOut_
+        ) {
+            amountOut = amountOut_;
+        } catch {}
+    }
+
+    /// @notice One guarded quote. Only this contract calls it, so that a quote that leaves a
+    /// balance open at the PoolManager is undone on its own.
+    function checkedQuote(address venue, address tokenIn, address tokenOut, uint256 amountIn)
+        external
+        returns (uint256 amountOut)
+    {
+        if (msg.sender != address(this)) revert OnlySelf();
+        uint256 deltas = _deltaCount();
+        amountOut = _rawQuote(venue, tokenIn, tokenOut, amountIn);
+        if (_deltaCount() != deltas) revert ForeignDelta();
+    }
+
     /// @dev `IPropAMM(venue).quote`, capped at `venueGasLimit`, reading back one word: neither a
     /// revert nor oversized return data costs more than the cap. Zero when the call fails.
-    function _quote(address venue, address tokenIn, address tokenOut, uint256 amountIn)
+    function _rawQuote(address venue, address tokenIn, address tokenOut, uint256 amountIn)
         internal
         returns (uint256 amountOut)
     {

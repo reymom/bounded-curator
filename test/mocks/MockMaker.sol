@@ -20,7 +20,9 @@ contract MockMaker is IPropAMM {
         SyncOther,
         PayIntoInput,
         BurnGas,
-        RevertBomb
+        RevertBomb,
+        LeaveDelta,
+        QuoteLeavesDelta
     }
 
     IPoolManager public immutable manager;
@@ -90,8 +92,10 @@ contract MockMaker is IPropAMM {
         _seen[quoteToken] = IERC20(quoteToken).balanceOf(address(this));
     }
 
-    function quote(address tokenIn, address, uint256 amountIn) external returns (uint256) {
+    function quote(address tokenIn, address tokenOut, uint256 amountIn) external returns (uint256) {
         ++quotes;
+        // A quote that, while the PoolManager is unlocked, takes one unit of the output in its own name.
+        if (mode == Mode.QuoteLeavesDelta) manager.take(Currency.wrap(tokenOut), address(this), 1);
         if (sizeLimit != 0 && amountIn > sizeLimit) revert Inactive();
         return _price(tokenIn, amountIn);
     }
@@ -138,6 +142,11 @@ contract MockMaker is IPropAMM {
             // Pays, then points the PoolManager's pending settlement at the other currency.
             IERC20(tokenOut).transfer(recipient, amountOut);
             manager.sync(Currency.wrap(tokenIn));
+        } else if (m == Mode.LeaveDelta) {
+            // Pays in full, then takes one unit of the input from the PoolManager in its own name:
+            // an open balance that makes the whole unlock revert.
+            IERC20(tokenOut).transfer(recipient, amountOut);
+            manager.take(Currency.wrap(tokenIn), address(this), 1);
         } else if (m == Mode.PayIntoInput) {
             // Pays one unit of the input back in the caller's name, then pays the output in full.
             manager.sync(Currency.wrap(tokenIn));

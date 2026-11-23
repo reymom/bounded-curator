@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {BlockReference} from "../src/BlockReference.sol";
@@ -60,7 +61,7 @@ contract BlockReferenceTest is Test {
         weth = new MockERC20("Wrapped Ether", "WETH", 18);
         usdc = new MockERC20("USD Coin", "USDC", 6);
         ref = new MockReference(address(weth), address(usdc), MID);
-        blockRef = new BlockReference(ref, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE);
+        blockRef = new BlockReference(ref, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE, IPoolManager(address(0)));
         weth.mint(keeper, 1_000 ether);
         usdc.mint(keeper, 1_000_000e6);
         vm.startPrank(keeper);
@@ -552,7 +553,7 @@ contract BlockReferenceTest is Test {
         }
         PropAmmReference propRef =
             new PropAmmReference(address(weth), address(usdc), 1 ether, list, PropAmmReference.Config(50, 3, 300_000));
-        over = new BlockReference(propRef, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE);
+        over = new BlockReference(propRef, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE, IPoolManager(address(0)));
     }
 
     function _calls(MockVenue[] memory venues) internal view returns (uint256 total) {

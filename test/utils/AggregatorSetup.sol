@@ -83,7 +83,7 @@ abstract contract AggregatorSetup is VaultSetup {
             list,
             PropAmmReference.Config(REF_TOLERANCE_BPS, REF_QUORUM, VENUE_GAS)
         );
-        blockRef = new BlockReference(propRef, READ_GAS, DUST1, DUST0);
+        blockRef = new BlockReference(propRef, READ_GAS, DUST1, DUST0, manager);
 
         vault = _deployAggregatorVault(_params(blockRef, currency0, currency1));
         (hook, poolKey) = (vault, vault.poolKey());
