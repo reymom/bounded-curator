@@ -35,6 +35,8 @@ contract MockMaker is IPropAMM {
     uint256 public deliverBps = 9_990;
     /// @notice Sizes above this are neither quoted nor filled. Zero: no limit.
     uint256 public sizeLimit;
+    /// @notice Bytes of revert data in `RevertBomb`.
+    uint256 public bombSize = 0x10000;
 
     uint256 public quotes;
     uint256 public swaps;
@@ -74,6 +76,10 @@ contract MockMaker is IPropAMM {
 
     function setDeliverBps(uint256 deliverBps_) external {
         deliverBps = deliverBps_;
+    }
+
+    function setBombSize(uint256 bombSize_) external {
+        bombSize = bombSize_;
     }
 
     function setSizeLimit(uint256 sizeLimit_) external {
@@ -116,8 +122,9 @@ contract MockMaker is IPropAMM {
             }
         }
         if (m == Mode.RevertBomb) {
+            uint256 size = bombSize;
             assembly {
-                revert(0, 0x10000)
+                revert(0, size)
             }
         }
         // Push payment: the input has to be here already.

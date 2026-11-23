@@ -277,6 +277,44 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertLt(_assertSkipped(MockMaker.Mode.BurnGas), LEG_GAS + 1_200_000);
     }
 
+    /// @dev What a swap costs when the best maker misbehaves in `mode` in its leg, and `size` bytes
+    /// of revert data if it reverts with them.
+    function _gasWithBestMaker(MockMaker.Mode mode, uint256 size) internal returns (uint256 gasUsed) {
+        vm.roll(block.number + 1);
+        _readFirst();
+        makers[0].setMode(mode);
+        makers[0].setBombSize(size);
+        uint256 gasBefore = gasleft();
+        _swap(false, 1 ether);
+        gasUsed = gasBefore - gasleft();
+        makers[0].setMode(MockMaker.Mode.Honest);
+    }
+
+    /// @dev A maker that reverts with as much data as its own gas can pay for costs the swap what
+    /// a maker that burns its gas does: the leg's gas, and no more. The vault's calls to the maker
+    /// do not copy what comes back past that.
+    function test_maker_aRevertBombCostsNoMoreThanABurnedLeg() public {
+        uint256 burned = _gasWithBestMaker(MockMaker.Mode.BurnGas, 0);
+        assertLt(_gasWithBestMaker(MockMaker.Mode.RevertBomb, 0x10000), burned + 50_000);
+        assertLt(_gasWithBestMaker(MockMaker.Mode.RevertBomb, 0x70000), burned + 50_000);
+        assertLt(_gasWithBestMaker(MockMaker.Mode.RevertBomb, 0x100000), burned + 50_000);
+    }
+
+    /// @dev The same in a dust leg of the wake.
+    function test_wake_aRevertBombInADustLegCostsNoMoreThanABurnedLeg() public {
+        makers[3].setMode(MockMaker.Mode.BurnGas);
+        uint256 before = gasleft();
+        _swap(true, 1_800e6);
+        uint256 burned = before - gasleft();
+
+        vm.roll(block.number + 1);
+        makers[3].setMode(MockMaker.Mode.RevertBomb);
+        makers[3].setBombSize(0x70000);
+        before = gasleft();
+        _swap(true, 1_800e6);
+        assertLt(before - gasleft(), burned + 50_000);
+    }
+
     function test_maker_revertsWithOversizedData_isSkipped() public {
         _assertSkipped(MockMaker.Mode.RevertBomb);
     }
