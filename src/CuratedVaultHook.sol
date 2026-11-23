@@ -313,7 +313,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     // Hook permissions  //
     //-------------------//
 
-    function getHookPermissions() public pure override returns (Hooks.Permissions memory permissions) {
+    function getHookPermissions() public pure virtual override returns (Hooks.Permissions memory permissions) {
         permissions.beforeInitialize = true;
         permissions.beforeAddLiquidity = true;
     }

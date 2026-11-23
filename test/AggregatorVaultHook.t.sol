@@ -36,7 +36,7 @@ contract AggregatorVaultHookTest is AggregatorSetup {
     //--------------//
 
     function test_permissions_theVaultsPlusBeforeSwapAndItsReturnDelta() public view {
-        Hooks.Permissions memory p = vault.hookPermissions();
+        Hooks.Permissions memory p = vault.getHookPermissions();
         assertTrue(p.beforeInitialize && p.beforeAddLiquidity && p.beforeSwap && p.beforeSwapReturnDelta);
         assertFalse(p.afterInitialize || p.afterAddLiquidity || p.beforeRemoveLiquidity || p.afterRemoveLiquidity);
         assertFalse(p.afterSwap || p.beforeDonate || p.afterDonate || p.afterSwapReturnDelta);

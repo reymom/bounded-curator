@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {BaseHook} from "@uniswap/v4-periphery/src/utils/BaseHook.sol";
-import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {BeforeSwapDelta, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -36,9 +34,6 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// through the PoolManager's swap and pays none.
 ///
 /// @dev Hook permissions: those of the vault, plus `beforeSwap` and `beforeSwapReturnDelta`.
-/// `getHookPermissions` is the base vault's and cannot be overridden, so it reports the base
-/// vault's two flags; `hookPermissions` is this contract's, and the one its address is checked
-/// against at deployment.
 ///
 /// The swap path is `AggregatorLib`, linked at deployment and run by delegatecall. The vault's lock
 /// is held for the whole of `beforeSwap`: a maker called during a swap cannot deposit, withdraw,
@@ -89,17 +84,13 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     // Hook permissions  //
     //-------------------//
 
-    /// @notice The callbacks this hook has: the ones its address carries.
-    function hookPermissions() public pure returns (Hooks.Permissions memory permissions) {
+    /// @notice The callbacks this hook has, which are the ones its address carries: the vault's,
+    /// `beforeSwap` and its return delta.
+    function getHookPermissions() public pure override returns (Hooks.Permissions memory permissions) {
         permissions.beforeInitialize = true;
         permissions.beforeAddLiquidity = true;
         permissions.beforeSwap = true;
         permissions.beforeSwapReturnDelta = true;
-    }
-
-    /// @dev The address is checked against `hookPermissions`, not the base vault's flags.
-    function validateHookAddress(BaseHook hook) internal pure override {
-        Hooks.validateHookPermissions(IHooks(address(hook)), hookPermissions());
     }
 
     //-------//
