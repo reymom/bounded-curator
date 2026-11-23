@@ -106,10 +106,12 @@ contract DeployForkTest is TitanFixture {
         assertEq(address(vault.blockReference()), address(blockReference));
         assertEq(address(blockReference.priceReference()), address(priceReference));
         assertEq(vault.owner(), address(script));
-        (uint256 lpShareBps, uint256 legGas,,, uint256 poolBound) = AggregatorLib.unpack(vault.aggregation());
+        (uint256 lpShareBps, uint256 legGas,,, uint256 poolBound, uint256 maxMoveBps) =
+            AggregatorLib.unpack(vault.aggregation());
         assertEq(lpShareBps, 1);
         assertEq(legGas, 500_000);
         assertEq(poolBound, uint256(int256(vault.recenterMinDrift())), "the recentre's drift");
+        assertEq(maxMoveBps, 500);
         assertGe(blockReference.minReadGas(), legGas * 64 / 63);
 
         (bool ok, BlockReference.BlockReading memory reading) = blockReference.stored();

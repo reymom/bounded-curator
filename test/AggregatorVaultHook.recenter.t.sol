@@ -157,6 +157,29 @@ contract AggregatorRecenterTest is AggregatorSetup {
         vault.recenter();
     }
 
+    /// @dev The reference moved 6% while the range stayed: one recentre may move the range 5% at
+    /// most. It fails closed, nothing moves, and the depositors can still withdraw. A move of 4% goes through.
+    function test_recenter_aMoveBeyondTheCapFailsClosed_withdrawalsStillWork() public {
+        _setMid(MID + MID * 6 / 100);
+        (int24 lower, int24 upper, uint128 liquidity) =
+            (vault.tickLower(), vault.tickUpper(), vault.positionLiquidity());
+
+        vm.expectPartialRevert(RecenteringVaultHook.RecenterTooFar.selector);
+        vault.recenter();
+        assertEq(vault.tickLower(), lower);
+        assertEq(vault.tickUpper(), upper);
+        assertEq(vault.positionLiquidity(), liquidity);
+
+        uint256 shares = vault.balanceOf(alice) / 2;
+        vm.prank(alice);
+        vault.withdraw(shares, 0, 0, alice);
+
+        vm.roll(block.number + 1);
+        _setMid(MID + MID * 4 / 100);
+        vault.recenter();
+        assertEq(_poolPrice(), _refSqrt());
+    }
+
     /// @dev The reference moved 1% while the pool stayed. One recentre follows it.
     function test_recenter_followsAReferenceThatMoved() public {
         _setMid(MID + MID / 100);

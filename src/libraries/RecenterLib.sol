@@ -43,6 +43,16 @@ library RecenterLib {
         poolTicks = uint256(poolDistance < 0 ? -poolDistance : poolDistance);
     }
 
+    /// @notice How far a recentre moves the range's centre, as a price: the distance, in basis
+    /// points rounded up, between the centre of the range `lower`..`upper` and the centre of the
+    /// range `tickLower`..`tickUpper` it replaces.
+    function moveBps(int24 lower, int24 upper, int24 tickLower, int24 tickUpper) external pure returns (uint256) {
+        return ReferencePrice.deviationBps(
+            TickMath.getSqrtPriceAtTick(int24((int256(lower) + upper) / 2)),
+            TickMath.getSqrtPriceAtTick(int24((int256(tickLower) + tickUpper) / 2))
+        );
+    }
+
     /// @dev The range centred on the usable tick nearest to `tick`.
     function _range(int24 tick, int24 spacing, int24 halfWidth) private pure returns (int24 lower, int24 upper) {
         int24 below = tick / spacing * spacing;

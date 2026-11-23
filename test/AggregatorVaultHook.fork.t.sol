@@ -108,7 +108,8 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
             legGas: LEG_GAS,
             dust0: 1e6,
             dust1: 0.0005 ether,
-            recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND))
+            recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND)),
+            maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS
         });
     }
 

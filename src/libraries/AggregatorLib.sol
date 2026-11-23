@@ -288,33 +288,46 @@ library AggregatorLib {
     }
 
     /// @notice The swap path's deployment values in one word: the share in the low 16 bits, then
-    /// 24 bits of leg gas, 88 bits for each dust amount and 24 bits for the recentre's pool bound.
-    /// The top 16 bits are free.
+    /// 24 bits of leg gas, 88 bits for each dust amount, 24 bits for the recentre's pool bound and
+    /// 16 bits for the most one recentre may move the range.
     /// @dev Reverts when a value does not fit.
-    function pack(uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound)
-        internal
-        pure
-        returns (uint256)
-    {
-        if (lpShareBps >= 1 << 16 || legGas >= 1 << 24 || dust0 >= 1 << 88 || dust1 >= 1 << 88 || poolBound >= 1 << 24)
-        {
+    function pack(
+        uint256 lpShareBps,
+        uint256 legGas,
+        uint256 dust0,
+        uint256 dust1,
+        uint256 poolBound,
+        uint256 maxMoveBps
+    ) internal pure returns (uint256) {
+        if (
+            lpShareBps >= 1 << 16 || legGas >= 1 << 24 || dust0 >= 1 << 88 || dust1 >= 1 << 88 || poolBound >= 1 << 24
+                || maxMoveBps >= 1 << 16
+        ) {
             revert AmountTooLarge();
         }
-        return lpShareBps | legGas << 16 | dust0 << 40 | dust1 << 128 | poolBound << 216;
+        return lpShareBps | legGas << 16 | dust0 << 40 | dust1 << 128 | poolBound << 216 | maxMoveBps << 240;
     }
 
     /// @notice The values of `pack`, apart again.
     function unpack(uint256 aggregation)
         external
         pure
-        returns (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound)
+        returns (
+            uint256 lpShareBps,
+            uint256 legGas,
+            uint256 dust0,
+            uint256 dust1,
+            uint256 poolBound,
+            uint256 maxMoveBps
+        )
     {
         return (
             uint16(aggregation),
             uint24(aggregation >> 16),
             uint88(aggregation >> 40),
             uint88(aggregation >> 128),
-            uint24(aggregation >> 216)
+            uint24(aggregation >> 216),
+            uint16(aggregation >> 240)
         );
     }
 

@@ -135,13 +135,14 @@ contract AggregatorFeeTest is AggregatorSetup {
     }
 
     function test_aggregation_isWhatTheVaultWasDeployedWith() public view {
-        (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound) =
+        (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound, uint256 maxMoveBps) =
             AggregatorLib.unpack(vault.aggregation());
         assertEq(lpShareBps, LP_SHARE_BPS);
         assertEq(legGas, LEG_GAS);
         assertEq(dust0, DUST0);
         assertEq(dust1, DUST1);
         assertEq(poolBound, uint256(int256(RECENTER_POOL_BOUND)));
+        assertEq(maxMoveBps, MAX_RECENTER_MOVE_BPS);
     }
 
     function _bid(uint256 amountIn) internal view returns (uint256) {

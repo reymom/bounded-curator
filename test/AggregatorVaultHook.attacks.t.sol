@@ -547,12 +547,13 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
     function test_deployment_refusesALegThatOutlastsTheReadFloor_aShareAboveTheCap_zeroDust() public {
         uint256 bound = uint256(int256(RECENTER_POOL_BOUND));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1, bound));
-        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1, bound));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1, bound));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1, bound));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0, bound));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, 0));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
+        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0, bound, MAX_RECENTER_MOVE_BPS));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, 0, MAX_RECENTER_MOVE_BPS));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, bound, 0));
     }
 
     function _refused(AggregatorVaultHook.Aggregation memory a) internal {

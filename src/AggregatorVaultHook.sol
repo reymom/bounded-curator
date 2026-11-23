@@ -11,6 +11,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 
 import {RecenteringVaultHook} from "./RecenteringVaultHook.sol";
 import {AggregatorLib} from "./libraries/AggregatorLib.sol";
+import {RecenterLib} from "./libraries/RecenterLib.sol";
 
 /// @title AggregatorVaultHook
 /// @notice The recentering vault with a swap path: a swap of the vault's pool trades with the
@@ -65,12 +66,16 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// read, when the swap sells currency0. Same for `dust1` and currency1.
     /// @param recenterPoolBound Ticks between the pool's price and the reading beyond which
     /// `recenter` is due on that alone, whether or not the range would change. At least one.
+    /// @param maxRecenterMoveBps The most one `recenter` may move the range's centre, in basis points
+    /// of price: a recentre that would move it further reverts. The curator's rebalances are not
+    /// bound by it. At least one.
     struct Aggregation {
         uint256 lpShareBps;
         uint256 legGas;
         uint256 dust0;
         uint256 dust1;
         uint256 recenterPoolBound;
+        uint256 maxRecenterMoveBps;
     }
 
     /// @dev The most `lpShareBps` can be.
@@ -94,13 +99,15 @@ contract AggregatorVaultHook is RecenteringVaultHook {
             blockReference.base() == Currency.unwrap(p.currency0) ? (a.dust0, a.dust1) : (a.dust1, a.dust0);
         if (
             a.lpShareBps > MAX_LP_SHARE_BPS || a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0 || a.recenterPoolBound == 0
-                || minReadGas < a.legGas * 64 / 63 || minReadGas < blockReference.WAKE_GAS() * 64 / 63
-                || baseDust < blockReference.minWakeBase() || quoteDust < blockReference.minWakeQuote()
+                || a.maxRecenterMoveBps == 0 || minReadGas < a.legGas * 64 / 63
+                || minReadGas < blockReference.WAKE_GAS() * 64 / 63 || baseDust < blockReference.minWakeBase()
+                || quoteDust < blockReference.minWakeQuote()
         ) revert InvalidAggregation();
         // The block reference sells the dust of a wake from the vault's balance.
         IERC20(Currency.unwrap(p.currency0)).forceApprove(address(blockReference), type(uint256).max);
         IERC20(Currency.unwrap(p.currency1)).forceApprove(address(blockReference), type(uint256).max);
-        _aggregation = AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound);
+        _aggregation =
+            AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound, a.maxRecenterMoveBps);
     }
 
     /// @notice What the swap path was deployed with, in one word. `AggregatorLib.unpack` gives the
@@ -137,6 +144,14 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// pool back to the reference.
     function _recenterPoolBound() internal view override returns (uint256) {
         return uint24(_aggregation >> 216);
+    }
+
+    /// @dev One recentre moves the range's centre `maxRecenterMoveBps` at most. A reference that
+    /// moved further than that, which a quorum of makers can make it do in one reading, is the
+    /// curator's to follow.
+    function _checkRecenterMove(int24 lower, int24 upper, int24 tickLower_, int24 tickUpper_) internal view override {
+        uint256 moveBps = RecenterLib.moveBps(lower, upper, tickLower_, tickUpper_);
+        if (moveBps > uint16(_aggregation >> 240)) revert RecenterTooFar(moveBps);
     }
 
     /// @dev With the position removed the pool is empty: the vault is its only liquidity

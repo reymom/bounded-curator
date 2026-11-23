@@ -81,6 +81,9 @@ contract RecenteringVaultHook is CuratedVaultHook {
     );
 
     error InvalidRecenter();
+    /// @notice The recentre would move the range's centre further than this vault allows in one.
+    /// @param moveBps How far it would move it, in basis points of price.
+    error RecenterTooFar(uint256 moveBps);
     /// @notice The reference is closer than `recenterMinDrift` to the range's centre, or the range
     /// would not change.
     /// @param drift Distance between the reference's tick and the range's centre, rounded down.
@@ -166,7 +169,13 @@ contract RecenteringVaultHook is CuratedVaultHook {
                 && poolTicks <= _recenterPoolBound()
         ) revert RecenterNotDue(drift);
         if (move.poolDeviationBps > _recenterPoolCeilingBps()) revert RebalanceRefused(Refusal.PoolOffReference);
+        _checkRecenterMove(move.lower, move.upper, tickLower_, tickUpper_);
     }
+
+    /// @dev Called with the range a recentre would place and the one it replaces, after the other
+    /// checks. It reverts `RecenterTooFar` when the move is more than the vault allows. Nothing
+    /// here.
+    function _checkRecenterMove(int24 lower, int24 upper, int24 tickLower_, int24 tickUpper_) internal view virtual {}
 
     /// @dev The largest distance of the pool's price from the reference at which a recentre executes.
     function _recenterPoolCeilingBps() internal view virtual returns (uint256) {

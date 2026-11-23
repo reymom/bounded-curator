@@ -41,6 +41,8 @@ abstract contract AggregatorSetup is VaultSetup {
     int24 internal constant RECENTER_MIN_DRIFT = 0;
     // How far the pool's tick may be from the reading's before a recentre is due on that alone.
     int24 internal constant RECENTER_POOL_BOUND = 100;
+    // The most one recentre may move the range's centre, in basis points of price.
+    uint256 internal constant MAX_RECENTER_MOVE_BPS = 500;
     // What the first swap of a block sells to each maker: 0.18 "USDC" or 0.0001 "WETH".
     uint256 internal constant DUST0 = 0.18e6;
     uint256 internal constant DUST1 = 0.0001 ether;
@@ -134,7 +136,8 @@ abstract contract AggregatorSetup is VaultSetup {
             legGas: LEG_GAS,
             dust0: DUST0,
             dust1: DUST1,
-            recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND))
+            recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND)),
+            maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS
         });
     }
 
