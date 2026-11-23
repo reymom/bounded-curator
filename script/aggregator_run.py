@@ -322,6 +322,7 @@ def plan_deposit(d, usdc_budget, weth_budget, slack_bps):
 def approvals(d, args, vault=True, block_ref=False, permit=False, weth_in=0):
     """The one-off approvals, only the missing ones. Public transactions."""
     hook = d["AggregatorVaultHook"]
+    args = argparse.Namespace(tip="0.05gwei", max_fee=args.max_fee, dry_run=args.dry_run)  # public transactions
 
     def allowance(token, spender):
         return num(cast_call(token, "allowance(address,address)(uint256)", WALLET, spender))
@@ -458,7 +459,7 @@ def run_bundle(d, args, kind):
     for attempt in range(args.max_blocks):
         h = head()
         base_fee = int(rpc("eth_getBlockByNumber", ["latest", False])["baseFeePerGas"], 16)
-        if base_fee * 1125 // 1000 + to_wei(args.tip) > to_wei(args.max_fee) and not args.dry_run:
+        if base_fee + to_wei(args.tip) > to_wei(args.max_fee) and not args.dry_run:
             # The builder cannot include a transaction whose max fee is under the next block's base fee.
             if attempt % 10 == 0:
                 print(f"base fee {base_fee / 1e9:.3f} gwei is above the max fee {args.max_fee}: waiting", flush=True)
@@ -725,8 +726,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p, bundle=False):
-        p.add_argument("--tip", default="0.15gwei")
-        p.add_argument("--max-fee", default="1gwei")
+        p.add_argument("--tip", default="0.15gwei" if bundle else "0.05gwei", help="priority fee per gas")
+        p.add_argument("--max-fee", default="0.45gwei")
         p.add_argument("--dry-run", action="store_true")
         if bundle:
             p.add_argument("--route", choices=["titan", "local"], default="titan")
@@ -760,8 +761,8 @@ def main():
     p.set_defaults(f=deposit)
     p = sub.add_parser("recenter")
     common(p, bundle=True)
-    p.add_argument("--wake", choices=["wallet", "swap"], default="wallet",
-                   help="wallet: wakeAndRead then recenter(). swap: the Universal Router swap wakes, then recenter()")
+    p.add_argument("--wake", choices=["wallet", "swap"], default="swap",
+                   help="swap (default): the Universal Router swap wakes and is the test swap, then recenter(). wallet: wakeAndRead, then recenter()")
     p.add_argument("--dust", type=int, default=0, help="wei of WETH sold to each maker (default: the block reference's minimum)")
     p.set_defaults(f=recenter)
     p = sub.add_parser("swap")

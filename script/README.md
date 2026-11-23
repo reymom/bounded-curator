@@ -90,15 +90,21 @@ python3 script/aggregator_run.py deployment            # writes script/live/aggr
 python3 script/aggregator_run.py info                  # pool, vault, wallet, is a recentre due
 python3 script/aggregator_run.py approve               # the missing approvals
 python3 script/aggregator_run.py deposit --usdc 2.8 --weth 0.0045
-python3 script/aggregator_run.py recenter --max-fee 0.7gwei                 # wakeAndRead, then recenter()
-python3 script/aggregator_run.py swap --weth-in 0.001 --max-fee 0.7gwei     # Universal Router swap
+python3 script/aggregator_run.py recenter              # bundle [Universal Router swap, recenter()]; --wake wallet: [wakeAndRead, recenter()]
+python3 script/aggregator_run.py swap --weth-in 0.001  # a swap bundle on its own
 python3 script/aggregator_run.py verify <swap tx>
 ```
 
-`recenter --wake swap` puts the Universal Router swap first in the bundle, whose own wake forms the
-reading `recenter()` then takes: one wake instead of two. `--dry-run` prints the signed transactions
+`recenter` bundles the Universal Router swap first, whose own wake forms the reading `recenter()` then takes: one wake
+instead of two, and its swap is the test swap (`verify` that transaction). `--wake wallet` sends `wakeAndRead` instead.
+`--dry-run` prints the signed transactions
 without sending. `LIVE_RPC`, `LIVE_CHAIN_ID` and `LIVE_DIR` point it at an anvil fork, where `--route
 local --mine` hands the transactions to the node.
 
 `test/AggregatorLive.fork.t.sol` runs the same sequence on a fork at the block Titan built on
-`test/fixtures/titan_26478351.json`, and logs the gas of each step.
+`test/fixtures/titan_26478532.json`, and logs the gas of each step.
+
+`runAggregator()` deploys its own `PropAmmReference` (Goliath, Bebop, El Zorro, Kipseli, Tempest; quorum 3;
+`AGG_TOLERANCE_BPS`, default 20) unless `REFERENCE` names one; the live vault keeps its reference. A woken
+reading needs every venue of the reference to fill the dust sale, so the venues are the ones that do.
+Fees: tip 0.05 gwei for the public transactions, 0.15 gwei for the bundles, max fee 0.45 gwei.

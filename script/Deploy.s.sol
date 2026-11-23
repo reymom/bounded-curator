@@ -67,8 +67,32 @@ contract Deploy is Script {
         if (block.chainid != 31337 && !vm.envOr("DEPLOY_MAINNET", false)) revert LocalChainOnly(block.chainid);
         address deployer = msg.sender;
         vm.startBroadcast(deployer);
-        (blockReference, hook) = deployAggregator(deployer, PropAmmReference(vm.envOr("REFERENCE", LIVE_REFERENCE)));
+        address given = vm.envOr("REFERENCE", address(0));
+        PropAmmReference priceReference =
+            given == address(0) ? deployAggregatorReference() : PropAmmReference(given);
+        (blockReference, hook) = deployAggregator(deployer, priceReference);
         vm.stopBroadcast();
+    }
+
+    /// @notice The aggregator's own reference: the five makers whose dust sale fills in the blocks Titan
+    /// builds (Goliath, Bebop, El Zorro, Kipseli, Tempest), quorum 3, outliers beyond
+    /// `AGG_TOLERANCE_BPS` (default 20) dropped, the live reference's base amount and venue gas.
+    /// `runAggregator` deploys it unless `REFERENCE` names one; the live vault keeps `LIVE_REFERENCE`.
+    /// With all of a reference's venues needed for a woken reading, fewer and steadier makers wake it.
+    function deployAggregatorReference() public returns (PropAmmReference) {
+        address[] memory list = new address[](5);
+        list[0] = 0x4367985A63063fc970b009c6E599e9225181f551; // Goliath
+        list[1] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
+        list[2] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
+        list[3] = 0x71e790dd841c8A9061487cb3E78C288E75cE0B3d; // Kipseli
+        list[4] = 0x00000003f1ec2379e79F58E12EC6C4F51Ee92149; // Tempest
+        return new PropAmmReference(
+            WETH,
+            USDC,
+            1 ether,
+            list,
+            PropAmmReference.Config(uint16(vm.envOr("AGG_TOLERANCE_BPS", uint256(20))), 3, 350_000)
+        );
     }
 
     /// @notice The aggregator deployment: a block reference over `priceReference` (`BLOCK_REFERENCE`

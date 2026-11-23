@@ -34,14 +34,14 @@ interface IV4Quoter {
 }
 
 /// @notice The first mainnet run of the aggregator vault, step by step, on a fork at the block Titan
-/// built on the state of `titan_26478351.json`: the stack as `runAggregator` deploys it (with the
+/// built on the state of `titan_26478532.json`: the stack as `runAggregator` deploys it (with the
 /// wallet's budget and the recentre parameters of the run), the deposit, the recentre on a woken
 /// reading, and the test swap through the Universal Router. Gas of each step is logged.
 /// The sequence is `script/aggregator_run.py`'s, in one transaction per step.
 contract AggregatorLiveForkTest is TitanFixture {
     using StateLibrary for IPoolManager;
 
-    string constant FIXTURE = "test/fixtures/titan_26478351.json";
+    string constant FIXTURE = "test/fixtures/titan_26478532.json";
     address constant WALLET = 0x8dB6f549d141271e8c328836863ED4f94C34Ce9F;
     address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
     address constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
@@ -65,7 +65,7 @@ contract AggregatorLiveForkTest is TitanFixture {
     address[] venues;
 
     function setUp() public {
-        fixture = _loadFixture(FIXTURE);
+        fixture = _loadFixture(vm.envOr("WAKE_FIXTURE", FIXTURE));
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
         script = new Deploy();
         swapper = new Swap();
@@ -88,15 +88,9 @@ contract AggregatorLiveForkTest is TitanFixture {
         venues = PropAmmReference(priceRef).venues();
     }
 
-    /// @dev A reference over the five makers whose dust sale filled on this fixture.
+    /// @dev The reference `runAggregator` deploys by default.
     function _fiveVenueReference() internal returns (address) {
-        address[] memory list = new address[](5);
-        list[0] = 0x4367985A63063fc970b009c6E599e9225181f551; // Goliath
-        list[1] = 0xB09AAA8933626d7E4C48D65dAd2D77021CFBCA9a; // Bebop
-        list[2] = 0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3; // El Zorro
-        list[3] = 0x71e790dd841c8A9061487cb3E78C288E75cE0B3d; // Kipseli
-        list[4] = 0x00000003f1ec2379e79F58E12EC6C4F51Ee92149; // Tempest
-        return address(new PropAmmReference(WETH, USDC, 1 ether, list, PropAmmReference.Config(50, 3, 350_000)));
+        return address(script.deployAggregatorReference());
     }
 
     /// @dev `aggregator_run.py deposit`: the most liquidity the budget pays for, 0.5% under.
@@ -326,6 +320,65 @@ contract AggregatorLiveForkTest is TitanFixture {
         assertTrue(_stored().woken);
         uint256 g = _recenter();
         console2.log("bundle gas", s.gasUsed + g);
+    }
+
+    /// @dev How the five makers fare in another block Titan built: `WAKE_FIXTURE=<path>` names its fixture.
+    /// Logs which of the five filled the dust sale and whether the reading is woken. Skipped without it.
+    function test_fork_wakeReliability_atTheFixtureInTheEnvironment() public {
+        if (bytes(vm.envOr("WAKE_FIXTURE", string(""))).length == 0) return;
+        _deployOver(_fiveVenueReference());
+        deal(WETH, WALLET, WALLET_WETH);
+        _applyOverrides(fixture);
+        (, uint256 mask, bool woken, uint256 used) = _wake();
+        console2.log("RESULT block", fixture.targetBlock);
+        console2.log("RESULT mask", mask);
+        console2.log("RESULT woken", woken);
+        console2.log("RESULT used", used);
+    }
+
+    /// @dev After the recentre the pool sits at the reading and the gate is open both ways. The curve
+    /// takes the part of a swap in which it pays more than the best maker, so it trades only where a
+    /// maker's quote is worse than the pool's price less its 5 bps fee: logged for both directions.
+    function test_fork_curve_tradesWhereThePoolPaysMoreThanTheMakers() public {
+        _deployOver(_fiveVenueReference());
+        _deposit(WALLET_USDC - 20_000, WALLET_WETH - 1_000e12);
+        _applyOverrides(fixture);
+        _wake();
+        _recenter();
+        (uint256 bid, uint256 ask) = blockRef.lastBook();
+        console2.log("RESULT mid", _stored().mid);
+        console2.log("RESULT best bid", bid);
+        console2.log("RESULT best ask", ask);
+        deal(USDC, WALLET, 5e6);
+        PoolKey memory key = vault.poolKey();
+        uint256 snap = vm.snapshotState();
+        uint256[3] memory sizes = [uint256(0.001 ether), 0.0015 ether, 0.002 ether];
+        for (uint256 i; i < 3; ++i) {
+            SwapResult memory r = _swap(sizes[i], 300);
+            console2.log("RESULT WETH in", sizes[i]);
+            console2.log("RESULT curve out", r.curveOut);
+            console2.log("RESULT total out", r.out);
+            vm.revertToState(snap);
+        }
+        // USDC in, 2 USDC.
+        (bytes memory commands, bytes[] memory inputs) = swapper.encode(key, true, 2e6, 1);
+        vm.startPrank(WALLET);
+        IERC20(USDC).approve(swapper.PERMIT2(), type(uint256).max);
+        IPermit2(swapper.PERMIT2())
+            .approve(USDC, swapper.UNIVERSAL_ROUTER(), type(uint160).max, uint48(block.timestamp + 1 days));
+        uint256 w0 = IERC20(WETH).balanceOf(WALLET);
+        vm.recordLogs();
+        IUniversalRouter(swapper.UNIVERSAL_ROUTER()).execute(commands, inputs, block.timestamp + 600);
+        vm.stopPrank();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(MANAGER) && logs[i].topics[0] == POOL_SWAP) {
+                (int128 a0, int128 a1) = abi.decode(logs[i].data, (int128, int128));
+                console2.log("RESULT USDC-in swap, curve USDC", a0);
+                console2.log("RESULT USDC-in swap, curve WETH", a1);
+            }
+        }
+        console2.log("RESULT USDC-in swap, WETH out", IERC20(WETH).balanceOf(WALLET) - w0);
     }
 
     /// @dev The first swap of a block, alone, over the live reference and over the five venues.
