@@ -87,8 +87,8 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         vault.deposit(shares, type(uint256).max, type(uint256).max, alice);
     }
 
-    /// @dev A block reference that has served before holds an earlier block's reading and venues,
-    /// so storing this block's overwrites slots that are not zero: the steady state the gas
+    /// @dev A block reference that has served before holds an earlier block's reading, so storing
+    /// this block's overwrites slots that are not zero: the steady state the gas
     /// figures measure.
     function _storeAnEarlierBlock() internal {
         uint256 earlier = block.number - 1;
@@ -97,9 +97,6 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         vm.store(address(blockRef), bytes32(uint256(1)), bytes32(earlier | sqrtPriceX96 << 48 | 5 << 208));
         vm.store(address(blockRef), bytes32(uint256(2)), bytes32(FIXTURE_MID - 1));
         vm.store(address(blockRef), bytes32(uint256(3)), bytes32(FIXTURE_MID + 1));
-        vm.store(address(blockRef), bytes32(uint256(4)), bytes32(earlier | uint256(uint160(venues[0])) << 48));
-        vm.store(address(blockRef), bytes32(uint256(5)), bytes32(uint256(uint160(venues[1]))));
-        vm.store(address(blockRef), bytes32(uint256(6)), bytes32(uint256(uint160(venues[2]))));
         (bool ok,) = blockRef.stored();
         assertFalse(ok, "an earlier block's reading is not served");
     }

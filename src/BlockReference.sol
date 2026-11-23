@@ -52,9 +52,11 @@ interface IReferenceVenues {
 /// for every venue's full allowance.
 ///
 /// `readWithQuote` is the block's reading plus quotes for one exact size. The price is always the
-/// block's one reading; the size quotes are taken from the venues when they are asked for. The
-/// first size quote of a block comes from the reference, which asks every venue behind it, and the
-/// three venues that answered best are kept for the block. Later size quotes ask only those three.
+/// block's one reading; the size quotes are taken from the venues when they are asked for, every
+/// time, of every venue of the reference and for the direction and the size asked. Nothing of an
+/// earlier size quote is kept, so a quote nobody trades on does not choose the venues of a swap.
+/// The reference does not say which venues its reading used, so a venue it dropped as an outlier
+/// is asked too, and counts only for an answer no more than `maxDeviationBps` above the mid.
 ///
 /// It is an `IPriceReference` as well, so a contract built for one can point at this one unchanged.
 /// `tryRead` is `read` in the reference's own types. `tryReadWithQuote` passes through: it reads
@@ -97,12 +99,12 @@ contract BlockReference is IPriceReference, MakerWake {
         uint256 bestAsk;
     }
 
-    /// @dev The venues that quoted a size best the first time one was asked for in `blockNumber`.
-    struct QuoteVenues {
-        uint48 blockNumber;
-        address first;
-        address second;
-        address third;
+    /// @notice Every venue of the reference that quoted a size, best first.
+    /// @param venues The venues.
+    /// @param amountsOut What each would deliver for the size, in the same order, largest first.
+    struct Ranked {
+        address[] venues;
+        uint256[] amountsOut;
     }
 
     uint256 internal constant PRICE_SCALE = 1e18;
@@ -137,7 +139,6 @@ contract BlockReference is IPriceReference, MakerWake {
     uint256 public immutable maxDeviationBps;
 
     Stored internal _last;
-    QuoteVenues internal _quoteVenues;
 
     /// @notice A reading was taken and stored for `blockNumber`.
     /// @param caller Who asked for it.
@@ -247,19 +248,19 @@ contract BlockReference is IPriceReference, MakerWake {
     /// is stored woken only when every sale filled and `dust` is at least the minimum.
     /// @return ok False when the block has no reading and the reference does not form.
     /// @return reading The block's reading.
-    /// @return best Empty when no venue quoted the size.
+    /// @return ranked Every venue of the reference that quoted what is left of `amountIn`, best first.
     /// @return sold How many sales filled.
     /// @return paid What the makers paid the caller in all.
     function wakeAndReadWithQuote(address tokenIn, uint256 amountIn, uint256 dust)
         external
         nonReentrant
-        returns (bool ok, BlockReading memory reading, Quote memory best, uint256 sold, uint256 paid)
+        returns (bool ok, BlockReading memory reading, Ranked memory ranked, uint256 sold, uint256 paid)
     {
         if (tokenIn != base && tokenIn != quote) revert InvalidPair();
         uint256 wokenMask;
         bool woken;
         (wokenMask, sold, paid, woken) = _wakeEvery(tokenIn, amountIn, dust);
-        (ok, reading, best,) = _readWithQuote(tokenIn, amountIn - sold * dust, wokenMask, woken);
+        (ok, reading, ranked,) = _readWithQuote(tokenIn, amountIn - sold * dust, wokenMask, woken);
     }
 
     /// @dev The sales of `wakeAndReadWithQuote`: `dust` of `tokenIn` to every venue of the reference,
@@ -298,13 +299,13 @@ contract BlockReference is IPriceReference, MakerWake {
     /// @notice The reading of this block and the best quotes for selling exactly `amountIn` of
     /// `tokenIn` (the base or the quote token) for the other one.
     /// @dev The reading is the stored one, or else the reference read now and stored when it forms,
-    /// as `read` does. The quotes are always asked now. With the block's three venues kept, only
-    /// they are asked. Otherwise the reference is: it asks every venue behind its own reading, and
-    /// its best three are kept for the block. An answer worth more than the block's mid plus
+    /// as `read` does. The quotes are always asked now, of every venue of the reference, for this
+    /// size and this direction: nothing of an earlier quote is kept, so a quote for one size does
+    /// not choose the venues another is asked of. An answer worth more than the block's mid plus
     /// `maxDeviationBps` is not a quote. A zero `amountIn` returns the reading and no quote.
     /// @return ok False when the block has no reading and the reference does not form.
     /// @return reading The block's reading.
-    /// @return best Empty when no venue quoted the size.
+    /// @return best The three best answers. Empty when no venue quoted the size.
     /// @return wasStored True when the reading was stored before this call.
     function readWithQuote(address tokenIn, uint256 amountIn)
         external
@@ -312,56 +313,29 @@ contract BlockReference is IPriceReference, MakerWake {
         returns (bool ok, BlockReading memory reading, Quote memory best, bool wasStored)
     {
         if (tokenIn != base && tokenIn != quote) revert InvalidPair();
-        return _readWithQuote(tokenIn, amountIn, 0, false);
+        Ranked memory ranked;
+        (ok, reading, ranked, wasStored) = _readWithQuote(tokenIn, amountIn, 0, false);
+        uint256 n = ranked.venues.length;
+        best.quotes = n;
+        if (n > 0) (best.venue, best.amountOut) = (ranked.venues[0], ranked.amountsOut[0]);
+        if (n > 1) (best.nextVenues[0], best.nextAmountsOut[0]) = (ranked.venues[1], ranked.amountsOut[1]);
+        if (n > 2) (best.nextVenues[1], best.nextAmountsOut[1]) = (ranked.venues[2], ranked.amountsOut[2]);
     }
 
-    /// @dev `readWithQuote`, with the reading stored under `wokenMask` and `woken` when the block
-    /// has none, or has an unwoken one and this is woken.
+    /// @dev `readWithQuote`, with every answer ranked, and the reading stored under `wokenMask` and
+    /// `woken` when the block has none, or has an unwoken one and this is woken.
     function _readWithQuote(address tokenIn, uint256 amountIn, uint256 wokenMask, bool woken)
         internal
-        returns (bool ok, BlockReading memory reading, Quote memory best, bool wasStored)
+        returns (bool ok, BlockReading memory reading, Ranked memory ranked, bool wasStored)
     {
         (wasStored, reading) = _stored();
-        bool replace = wasStored && !reading.woken && woken;
-        if (wasStored && !replace && _quoteVenues.blockNumber == block.number) {
-            return (true, reading, _askKept(reading.mid, tokenIn, amountIn), true);
+        if (!wasStored || (!reading.woken && woken)) {
+            (bool formed,) = _readAndStore(wokenMask, woken);
+            if (formed) (, reading) = _stored();
+            // A reading the block already has stays; one it has not stays missing.
+            else if (!wasStored) return (false, reading, ranked, false);
         }
-
-        if (gasleft() < minReadGas) revert ReadGasTooLow(gasleft(), minReadGas);
-        Reading memory fresh;
-        Quote memory asked;
-        try priceReference.tryReadWithQuote(tokenIn, amountIn) returns (
-            bool ok_, Reading memory fresh_, Quote memory asked_
-        ) {
-            (ok, fresh, asked) = (ok_, fresh_, asked_);
-        } catch {}
-
-        if (!wasStored || replace) {
-            if (!ok || !_store(fresh, wokenMask, woken)) {
-                // A reading the block already has stays; the reference no longer forms for it.
-                return (wasStored, reading, best, wasStored);
-            }
-            (, reading) = _stored();
-        } else if (!ok) {
-            // The block keeps its reading; the reference no longer forms, so nobody quotes the size.
-            return (true, reading, best, true);
-        }
-
-        // The reference dropped answers above its own mid of this read. The block's mid is the
-        // one that counts, and it is another when the reading was stored earlier.
-        uint256 ceiling = _ceiling(reading.mid, tokenIn, amountIn);
-        if (ceiling != 0) {
-            _rank(best, asked.venue, asked.amountOut, ceiling);
-            _rank(best, asked.nextVenues[0], asked.nextAmountsOut[0], ceiling);
-            _rank(best, asked.nextVenues[1], asked.nextAmountsOut[1], ceiling);
-            // The reference's count of venues that quoted, less the ones dropped here.
-            uint256 named = asked.quotes < 3 ? asked.quotes : 3;
-            best.quotes = asked.quotes - (named > best.quotes ? named - best.quotes : 0);
-        }
-        if (asked.venue != address(0)) {
-            _quoteVenues = QuoteVenues(uint48(block.number), asked.venue, asked.nextVenues[0], asked.nextVenues[1]);
-        }
-        return (true, reading, best, wasStored);
+        return (true, reading, _rankAll(tokenIn, amountIn, reading.mid), wasStored);
     }
 
     /// @notice The reading stored in this block, without reading the reference.
@@ -466,15 +440,28 @@ contract BlockReference is IPriceReference, MakerWake {
         return true;
     }
 
-    /// @dev Asks the block's kept venues for the size, now.
-    function _askKept(uint256 mid, address tokenIn, uint256 amountIn) internal returns (Quote memory best) {
+    /// @dev Asks every venue of the reference for the size, now, and ranks the answers that count,
+    /// largest first: ties keep the reference's order.
+    function _rankAll(address tokenIn, uint256 amountIn, uint256 mid) internal returns (Ranked memory ranked) {
         uint256 ceiling = _ceiling(mid, tokenIn, amountIn);
-        if (ceiling == 0) return best;
-        QuoteVenues memory kept = _quoteVenues;
-        address[3] memory venues = [kept.first, kept.second, kept.third];
+        address[] memory venues = ceiling == 0 ? new address[](0) : _referenceVenues();
+        uint256 n = venues.length;
+        ranked = Ranked(new address[](n), new uint256[](n));
         address tokenOut = tokenIn == base ? quote : base;
-        for (uint256 i; i < 3 && venues[i] != address(0); ++i) {
-            _rank(best, venues[i], _quote(venues[i], tokenIn, tokenOut, amountIn), ceiling);
+        uint256 count;
+        for (uint256 i; i < n; ++i) {
+            uint256 amountOut = _quote(venues[i], tokenIn, tokenOut, amountIn);
+            if (amountOut == 0 || amountOut > ceiling) continue;
+            uint256 j = count++;
+            for (; j != 0 && ranked.amountsOut[j - 1] < amountOut; --j) {
+                (ranked.venues[j], ranked.amountsOut[j]) = (ranked.venues[j - 1], ranked.amountsOut[j - 1]);
+            }
+            (ranked.venues[j], ranked.amountsOut[j]) = (venues[i], amountOut);
+        }
+        (address[] memory v, uint256[] memory a) = (ranked.venues, ranked.amountsOut);
+        assembly ("memory-safe") {
+            mstore(v, count)
+            mstore(a, count)
         }
     }
 
@@ -485,23 +472,6 @@ contract BlockReference is IPriceReference, MakerWake {
         uint256 atMid =
             tokenIn == base ? FullMath.mulDiv(amountIn, mid, PRICE_SCALE) : FullMath.mulDiv(amountIn, PRICE_SCALE, mid);
         return atMid + atMid * maxDeviationBps / BPS;
-    }
-
-    /// @dev Places one answer among the three largest of `best`, in order. Zero, and anything above
-    /// `ceiling`, is not an answer.
-    function _rank(Quote memory best, address venue, uint256 amountOut, uint256 ceiling) internal pure {
-        if (venue == address(0) || amountOut == 0 || amountOut > ceiling) return;
-        ++best.quotes;
-        if (amountOut > best.amountOut) {
-            (best.nextVenues[1], best.nextAmountsOut[1]) = (best.nextVenues[0], best.nextAmountsOut[0]);
-            (best.nextVenues[0], best.nextAmountsOut[0]) = (best.venue, best.amountOut);
-            (best.venue, best.amountOut) = (venue, amountOut);
-        } else if (amountOut > best.nextAmountsOut[0]) {
-            (best.nextVenues[1], best.nextAmountsOut[1]) = (best.nextVenues[0], best.nextAmountsOut[0]);
-            (best.nextVenues[0], best.nextAmountsOut[0]) = (venue, amountOut);
-        } else if (amountOut > best.nextAmountsOut[1]) {
-            (best.nextVenues[1], best.nextAmountsOut[1]) = (venue, amountOut);
-        }
     }
 
     /// @dev The number of non-zero balances open at the PoolManager, zero without one.

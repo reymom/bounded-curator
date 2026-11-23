@@ -105,7 +105,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(reading.venuesUsed, MAKERS);
     }
 
-    function test_wake_laterSwapsOfTheBlockSellNoDustAndAskThreeMakers() public {
+    function test_wake_laterSwapsOfTheBlockSellNoDustAndAskEveryMaker() public {
         _swap(true, 1_800e6);
         uint256 quotes = _quotesOf();
 
@@ -114,7 +114,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(_swapsOf(1, MAKERS), MAKERS - 1, "no dust");
         assertEq(makers[0].swaps(), 3);
         assertEq(delta.amount0(), int256(_net(_bidOf(0, 1 ether))));
-        assertEq(_quotesOf(), quotes + 3, "the three kept venues, once each");
+        assertEq(_quotesOf(), quotes + MAKERS, "every maker, once each");
     }
 
     function test_wake_aNewBlockWakesAgain() public {
@@ -367,7 +367,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
     function test_noFill_gateShut_reverts() public {
         _setMid(MID - MID / 1_000);
         _readFirst();
-        for (uint256 i; i < 3; ++i) {
+        for (uint256 i; i < MAKERS; ++i) {
             makers[i].setMode(MockMaker.Mode.SwapReverts);
         }
         vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
@@ -379,7 +379,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
     function test_noFill_gateOpen_whatThePositionDoesNotTakeReverts() public {
         _setMid(MID + MID / 10_000);
         _readFirst();
-        for (uint256 i; i < 3; ++i) {
+        for (uint256 i; i < MAKERS; ++i) {
             makers[i].setMode(MockMaker.Mode.SwapReverts);
         }
         uint160 price = _poolPrice();
@@ -388,15 +388,37 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(_poolPrice(), price);
     }
 
-    /// @dev Only the three best quotes are tried. The fourth maker would fill and is not asked.
-    function test_noFill_onlyTheThreeBestAreTried() public {
+    /// @dev Anybody can ask for a quote of a size they choose, once, before the swap. The makers
+    /// the swap is offered to are the ones that quote its own size and direction, not the ones that
+    /// quoted the probe's.
+    function test_quotes_aProbeOfAnotherSizeDoesNotChooseTheMakersOfALaterSwap() public {
         _setMid(MID - MID / 1_000);
         _readFirst();
         for (uint256 i; i < 3; ++i) {
-            makers[i].setMode(MockMaker.Mode.UnderDeliver);
+            makers[i].setSizeLimit(1 ether);
         }
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
-        _swap(false, 1 ether);
+        vm.prank(makeAddr("probe"));
+        blockRef.readWithQuote(address(token1), 0.5 ether);
+
+        BalanceDelta delta = _swap(false, 5 ether);
+
+        assertEq(makers[3].lastAmountIn(), 5 ether, "the one maker that quotes the size fills it");
+        assertEq(delta.amount1(), -int256(5 ether));
+    }
+
+    /// @dev The three best quotes are tried first. When none of them fills, the other makers
+    /// that quoted the size are tried.
+    function test_noFill_theFourthMakerFillsWhenTheThreeBestFail() public {
+        _setMid(MID - MID / 1_000);
+        _readFirst();
+        for (uint256 i; i < 3; ++i) {
+            makers[i].setMode(MockMaker.Mode.SwapReverts);
+        }
+
+        BalanceDelta delta = _swap(false, 1 ether);
+
+        assertEq(makers[3].lastAmountIn(), 1 ether);
+        assertEq(delta.amount0(), int256(_net(_bidOf(3, 1 ether))));
     }
 
     //-------------------//

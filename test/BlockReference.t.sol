@@ -318,7 +318,6 @@ contract BlockReferenceTest is Test {
     function test_wakeAndReadWithQuote_sellsDustToEveryVenueOfTheReference() public {
         (address[] memory list,) = _makers(3);
         ref.setVenues(list);
-        ref.setSwapVenue(list[0], 3);
         uint256 amountIn = 1 ether;
         (uint256 wethBefore, uint256 usdcBefore) = (weth.balanceOf(keeper), usdc.balanceOf(keeper));
 
@@ -326,7 +325,7 @@ contract BlockReferenceTest is Test {
         (
             bool ok,
             BlockReference.BlockReading memory reading,
-            IPriceReference.Quote memory best,
+            BlockReference.Ranked memory ranked,
             uint256 sold,
             uint256 paid
         ) = blockRef.wakeAndReadWithQuote(address(weth), amountIn, WAKE_AMOUNT);
@@ -338,8 +337,9 @@ contract BlockReferenceTest is Test {
         assertEq(paid, 3 * WAKE_OUT);
         assertEq(wethBefore - weth.balanceOf(keeper), 3 * WAKE_AMOUNT);
         assertEq(usdc.balanceOf(keeper) - usdcBefore, 3 * WAKE_OUT);
-        assertEq(best.venue, list[0]);
-        assertEq(best.amountOut, (amountIn - 3 * WAKE_AMOUNT) * (MID - MID / 10_000) / 1e18, "for what is left");
+        assertEq(ranked.venues.length, 3);
+        assertEq(ranked.venues[0], list[0]);
+        assertEq(ranked.amountsOut[0], (amountIn - 3 * WAKE_AMOUNT) * (MID - MID / 10_000) / 1e18, "for what is left");
 
         // The block has a woken reading: no more sales.
         vm.prank(keeper);
@@ -562,7 +562,7 @@ contract BlockReferenceTest is Test {
         }
     }
 
-    function test_readWithQuote_plain_readsStoresAndKeepsTheBestThree() public {
+    function test_readWithQuote_plain_readsStoresAndRanksTheBestThree() public {
         (BlockReference over, MockVenue[] memory venues) = _overVenues(5);
         assertEq(over.venueGasLimit(), 300_000);
         assertEq(over.maxDeviationBps(), 50);
@@ -590,7 +590,9 @@ contract BlockReferenceTest is Test {
         assertEq(_calls(venues), 15);
     }
 
-    function test_readWithQuote_stored_asksOnlyTheKeptThree_now() public {
+    /// @dev Nothing of an earlier quote is kept: every venue is asked, for the size and the
+    /// direction asked, and ranked on what it says now.
+    function test_readWithQuote_stored_asksEveryVenue_now() public {
         (BlockReference over, MockVenue[] memory venues) = _overVenues(5);
         (, BlockReference.BlockReading memory first,,) = over.readWithQuote(address(weth), 1 ether);
 
@@ -602,19 +604,18 @@ contract BlockReferenceTest is Test {
         assertTrue(ok);
         assertTrue(wasStored);
         assertEq(reading.mid, first.mid, "the block's mid");
-        // Three calls: the kept venues, asked now. The others are not asked.
-        assertEq(_calls(venues), 15 + 3);
-        assertEq(best.venue, address(venues[3]));
-        assertEq(best.amountOut, 2 * venues[3].bid());
-        assertEq(best.nextVenues[0], address(venues[2]));
-        assertEq(best.nextVenues[1], address(venues[4]));
-        assertEq(best.quotes, 3);
+        assertEq(_calls(venues), 15 + 5, "every venue is asked, and the reference is not read again");
+        assertEq(best.venue, address(venues[0]));
+        assertEq(best.amountOut, 2 * venues[0].bid());
+        assertEq(best.nextVenues[0], address(venues[3]));
+        assertEq(best.nextVenues[1], address(venues[2]));
+        assertEq(best.quotes, 5);
 
-        // The other side is asked of the same three.
+        // The other side is asked of all of them too.
         (,, best,) = over.readWithQuote(address(usdc), 1800e6);
-        assertEq(_calls(venues), 15 + 6);
-        assertEq(best.venue, address(venues[2]), "lowest ask");
-        assertEq(best.quotes, 3);
+        assertEq(_calls(venues), 15 + 10);
+        assertEq(best.venue, address(venues[1]), "lowest ask");
+        assertEq(best.quotes, 5);
     }
 
     function test_readWithQuote_stored_dropsAnAnswerAboveTheBlocksMid() public {
@@ -626,10 +627,12 @@ contract BlockReferenceTest is Test {
         venues[3].setMode(MockVenue.Mode.ReturnBomb);
         (,, IPriceReference.Quote memory best,) = over.readWithQuote(address(weth), 1 ether);
         assertEq(best.venue, address(venues[2]));
-        assertEq(best.quotes, 1);
-        assertEq(best.nextVenues[0], address(0));
+        assertEq(best.quotes, 3);
+        assertEq(best.nextVenues[0], address(venues[1]));
 
-        venues[2].setMode(MockVenue.Mode.Revert);
+        for (uint256 i; i < 3; ++i) {
+            venues[i].setMode(MockVenue.Mode.Revert);
+        }
         bool ok;
         (ok,, best,) = over.readWithQuote(address(weth), 1 ether);
         assertTrue(ok, "the reading stands without a quote");
@@ -637,9 +640,9 @@ contract BlockReferenceTest is Test {
         assertEq(best.quotes, 0);
     }
 
-    /// @dev A plain read came first, so no venue is kept yet. The first size quote asks the
-    /// reference, the price stays the block's, and the venues are kept from then on.
-    function test_readWithQuote_storedWithoutVenues_asksTheReferenceOnce_keepsTheBlocksMid() public {
+    /// @dev A plain read came first. The size quote asks the venues, not the reference, and the
+    /// price stays the block's.
+    function test_readWithQuote_afterAPlainRead_asksTheVenuesNotTheReference_keepsTheBlocksMid() public {
         (BlockReference over, MockVenue[] memory venues) = _overVenues(5);
         (, BlockReference.BlockReading memory first) = over.read();
         assertEq(_calls(venues), 10);
@@ -655,18 +658,20 @@ contract BlockReferenceTest is Test {
         assertEq(reading.mid, first.mid, "the block's mid");
         assertEq(best.venue, address(venues[4]));
         assertEq(best.quotes, 5);
-        assertEq(_calls(venues), 10 + 15);
+        assertEq(_calls(venues), 10 + 5);
 
         over.readWithQuote(address(weth), 1 ether);
-        assertEq(_calls(venues), 10 + 15 + 3);
+        assertEq(_calls(venues), 10 + 5 + 5);
     }
 
-    /// @dev The reference stops forming after the block's reading was stored: the reading is still
+    /// @dev The venues stop quoting after the block's reading was stored: the reading is still
     /// served, with no quote.
-    function test_readWithQuote_storedWithoutVenues_referenceGone_servesTheReadingWithNoQuote() public {
+    function test_readWithQuote_afterAPlainRead_venuesGone_servesTheReadingWithNoQuote() public {
         (BlockReference over, MockVenue[] memory venues) = _overVenues(3);
         (, BlockReference.BlockReading memory first) = over.read();
-        venues[0].setMode(MockVenue.Mode.Revert);
+        for (uint256 i; i < 3; ++i) {
+            venues[i].setMode(MockVenue.Mode.Revert);
+        }
 
         (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best, bool wasStored) =
             over.readWithQuote(address(weth), 1 ether);
@@ -695,7 +700,7 @@ contract BlockReferenceTest is Test {
         assertTrue(ok);
     }
 
-    function test_readWithQuote_aNewBlockKeepsNeitherTheReadingNorTheVenues() public {
+    function test_readWithQuote_aNewBlockKeepsNothing() public {
         (BlockReference over, MockVenue[] memory venues) = _overVenues(5);
         over.readWithQuote(address(weth), 1 ether);
         vm.roll(block.number + 1);
@@ -704,8 +709,8 @@ contract BlockReferenceTest is Test {
         (bool ok,, IPriceReference.Quote memory best, bool wasStored) = over.readWithQuote(address(weth), 1 ether);
         assertTrue(ok);
         assertFalse(wasStored);
-        assertEq(best.quotes, 4, "every surviving venue asked again");
-        assertEq(_calls(venues), 15 + 10 + 4);
+        assertEq(best.quotes, 4, "the venue far above the mid is no quote");
+        assertEq(_calls(venues), 15 + 10 + 5);
     }
 
     function test_readWithQuote_zeroSize_isTheReadingAlone() public {
@@ -722,7 +727,7 @@ contract BlockReferenceTest is Test {
         blockRef.readWithQuote(address(this), 1 ether);
     }
 
-    function test_readWithQuote_belowTheGasFloor_reverts_keptVenuesDoNot() public {
+    function test_readWithQuote_belowTheGasFloor_reverts_aStoredReadingDoesNot() public {
         (BlockReference over,) = _overVenues(3);
         vm.expectPartialRevert(BlockReference.ReadGasTooLow.selector);
         over.readWithQuote{gas: READ_GAS - 1}(address(weth), 1 ether);
@@ -733,8 +738,8 @@ contract BlockReferenceTest is Test {
         assertEq(best.quotes, 3);
     }
 
-    /// @dev A kept venue asked for a size cannot read, wake or store through the block reference.
-    function test_noWriter_aKeptVenueAskedForASizeCannotStore() public {
+    /// @dev A venue asked for a size cannot read, wake or store through the block reference.
+    function test_noWriter_aVenueAskedForASizeCannotStore() public {
         (BlockReference over, MockVenue[] memory venues) = _overVenues(3);
         over.readWithQuote(address(weth), 1 ether);
         venues[2].setReentry(address(over), abi.encodeCall(BlockReference.readWithQuote, (address(weth), 1 ether)));

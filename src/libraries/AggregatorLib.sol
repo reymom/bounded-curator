@@ -63,7 +63,8 @@ interface IMakerLeg {
 /// What a maker can and cannot do to a swap:
 /// - Each leg is a call the vault makes to itself with `legGas`, so a maker that reverts, burns
 ///   gas or returns oversized data costs that leg and no more. The leg is undone and the next
-///   best of the three quoting venues is tried, for no less than its own quote.
+///   best of the venues that quoted the size is tried, for no less than its own quote. The venues
+///   are ranked on quotes taken for this swap's own size and direction.
 /// - A leg counts only what the PoolManager credited to the vault. A maker that pays short, pays
 ///   elsewhere, settles its payment in its own name or touches the vault's other balance fails
 ///   its leg.
@@ -214,12 +215,13 @@ library AggregatorLib {
         PoolId poolId = key.toId();
         if (c.manager.getLiquidity(poolId) != 0) f.shareBps = c.lpShareBps;
 
-        (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best) =
+        (bool ok, BlockReference.BlockReading memory reading, BlockReference.Ranked memory ranked) =
             _wakeAndRead(c, f, params.zeroForOne ? c.dust0 : c.dust1);
         if (!ok) revert NoFreshPrice();
 
-        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, reading, best.amountOut);
-        if (toMaker != 0) _makerPart(c, f, best, toMaker, _limitFloor(params, toMaker, f.shareBps));
+        uint256 toMaker = f.rest
+            - _curvePart(c, poolId, params, f, reading, ranked.amountsOut.length == 0 ? 0 : ranked.amountsOut[0]);
+        if (toMaker != 0) _makerPart(c, f, ranked, toMaker, _limitFloor(params, toMaker, f.shareBps));
         if (f.makerOut > MAX_AMOUNT) revert AmountTooLarge();
 
         uint256 share = f.makerOut * f.shareBps / BPS;
@@ -439,7 +441,7 @@ library AggregatorLib {
     /// swapper's. Nothing is sold when the swap is smaller than the dust for every venue.
     function _wakeAndRead(Config memory c, Fill memory f, uint256 dust)
         private
-        returns (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best)
+        returns (bool ok, BlockReference.BlockReading memory reading, BlockReference.Ranked memory ranked)
     {
         uint256 take;
         (bool woken, BlockReference.BlockReading memory stored) = c.blockReference.stored();
@@ -451,9 +453,9 @@ library AggregatorLib {
 
         uint256 sold;
         uint256 paid;
-        (ok, reading, best, sold, paid) =
+        (ok, reading, ranked, sold, paid) =
             c.blockReference.wakeAndReadWithQuote(Currency.unwrap(f.currencyIn), f.rest, take == 0 ? 0 : dust);
-        if (take == 0) return (ok, reading, best);
+        if (take == 0) return (ok, reading, ranked);
 
         uint256 unsold = take - sold * dust;
         if (unsold != 0) _payIn(c.manager, f.currencyIn, unsold);
@@ -470,28 +472,25 @@ library AggregatorLib {
         manager.settle();
     }
 
-    /// @dev Gives `amountIn` of the swap to the first of the three best quoting venues that fills
-    /// it, each for no less than its own quote for that part and never for less than `floor`.
-    /// When none fills, the swap reverts: what the makers do not take and the position's range
-    /// cannot hold is not left to the PoolManager's own swap, which would move the pool's price
-    /// through empty ticks to the swapper's limit.
+    /// @dev Gives `amountIn` of the swap to the first of the venues that quoted its size, best
+    /// first, that fills it, each for no less than its own quote for that part and never for less
+    /// than `floor`. Every venue that quoted is tried before the swap gives up. When none fills,
+    /// the swap reverts: what the makers do not take and the position's range cannot hold is not
+    /// left to the PoolManager's own swap, which would move the pool's price through empty ticks
+    /// to the swapper's limit.
     function _makerPart(
         Config memory c,
         Fill memory f,
-        IPriceReference.Quote memory best,
+        BlockReference.Ranked memory ranked,
         uint256 amountIn,
         uint256 floor
     ) private {
-        for (uint256 i; i < 3; ++i) {
-            (address venue, uint256 quoted) = i == 0
-                ? (best.venue, best.amountOut)
-                : (best.nextVenues[i - 1], best.nextAmountsOut[i - 1]);
-            if (venue == address(0)) break;
-            uint256 minAmountOut = FullMath.mulDiv(quoted, amountIn, f.rest);
-            // A quote that is worse than the swapper's price limit is not asked for.
-            if (minAmountOut < floor || minAmountOut == 0) continue;
+        for (uint256 i; i < ranked.venues.length; ++i) {
+            uint256 minAmountOut = FullMath.mulDiv(ranked.amountsOut[i], amountIn, f.rest);
+            // The quotes only fall from here: one worse than the swapper's price limit is not asked for.
+            if (minAmountOut < floor || minAmountOut == 0) break;
             try IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
-                venue, f.currencyIn, f.currencyOut, amountIn, minAmountOut
+                ranked.venues[i], f.currencyIn, f.currencyOut, amountIn, minAmountOut
             ) returns (
                 uint256 paid
             ) {
