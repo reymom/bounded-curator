@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {BaseHook} from "@uniswap/v4-periphery/src/utils/BaseHook.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {BeforeSwapDelta, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+
+import {RecenteringVaultHook} from "./RecenteringVaultHook.sol";
+import {AggregatorLib} from "./libraries/AggregatorLib.sol";
+
+/// @title AggregatorVaultHook
+/// @notice The recentering vault with a swap path: a swap of the vault's pool trades with the
+/// makers behind the vault's price reference, from inside `beforeSwap`.
+///
+/// One price path. The vault's `BlockReference` gives the swap path the same reading of the block
+/// that `recenter` and the curator's intents use. A swap without a reading of its own block
+/// reverts `NoFreshPrice`.
+///
+/// Only swaps of an exact input are filled. A swap that names its output reverts.
+///
+/// @dev Hook permissions: those of the vault, plus `beforeSwap` and `beforeSwapReturnDelta`.
+/// `getHookPermissions` is the base vault's and cannot be overridden, so it reports the base
+/// vault's two flags; `hookPermissions` is this contract's, and the one its address is checked
+/// against at deployment.
+///
+/// The swap path is `AggregatorLib`, linked at deployment and run by delegatecall. The vault's lock
+/// is held for the whole of `beforeSwap`: a maker called during a swap cannot deposit, withdraw,
+/// rebalance, recentre or swap this pool.
+contract AggregatorVaultHook is RecenteringVaultHook {
+    /// @notice Gas given to each maker leg, fixed at deployment, so a maker that burns gas cannot
+    /// take the swap's.
+    uint256 public immutable legGas;
+
+    error InvalidAggregation();
+
+    /// @param legGas_ See `legGas`.
+    constructor(Params memory p, int24 recenterHalfWidth_, int24 recenterMinDrift_, uint256 legGas_)
+        RecenteringVaultHook(p, recenterHalfWidth_, recenterMinDrift_)
+    {
+        if (legGas_ == 0) revert InvalidAggregation();
+        legGas = legGas_;
+    }
+
+    //-------------------//
+    // Hook permissions  //
+    //-------------------//
+
+    /// @notice The callbacks this hook has: the ones its address carries.
+    function hookPermissions() public pure returns (Hooks.Permissions memory permissions) {
+        permissions.beforeInitialize = true;
+        permissions.beforeAddLiquidity = true;
+        permissions.beforeSwap = true;
+        permissions.beforeSwapReturnDelta = true;
+    }
+
+    /// @dev The address is checked against `hookPermissions`, not the base vault's flags.
+    function validateHookAddress(BaseHook hook) internal pure override {
+        Hooks.validateHookPermissions(IHooks(address(hook)), hookPermissions());
+    }
+
+    //-------//
+    // Swap  //
+    //-------//
+
+    function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
+        internal
+        override
+        nonReentrant
+        returns (bytes4, BeforeSwapDelta, uint24)
+    {
+        (int128 specified, int128 unspecified) = AggregatorLib.fill(
+            AggregatorLib.Config({manager: poolManager, blockReference: blockReference, legGas: legGas}),
+            key,
+            sender,
+            params
+        );
+        return (this.beforeSwap.selector, toBeforeSwapDelta(specified, unspecified), 0);
+    }
+
+    /// @notice One maker leg of a swap. Only this contract calls it, so that a leg that fails is
+    /// undone on its own.
+    function makerLeg(address venue, Currency currencyIn, Currency currencyOut, uint256 amountIn, uint256 minAmountOut)
+        external
+        returns (uint256)
+    {
+        if (msg.sender != address(this)) revert OnlySelf();
+        return AggregatorLib.leg(poolManager, venue, currencyIn, currencyOut, amountIn, minAmountOut);
+    }
+}

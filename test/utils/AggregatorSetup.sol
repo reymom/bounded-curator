@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
+import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+import {AggregatorVaultHook} from "../../src/AggregatorVaultHook.sol";
+import {BlockReference} from "../../src/BlockReference.sol";
+import {CuratedVaultHook} from "../../src/CuratedVaultHook.sol";
+import {PropAmmReference} from "../../src/PropAmmReference.sol";
+import {MockMaker} from "../mocks/MockMaker.sol";
+import {VaultSetup} from "./VaultSetup.sol";
+
+/// @notice The aggregator vault on a local PoolManager, over a real `PropAmmReference` and
+/// `BlockReference` with mock makers behind them. Laid out like mainnet WETH/USDC, as `VaultSetup`:
+/// currency0 plays USDC, currency1 plays WETH, and the reference prices currency1 in currency0.
+/// The test contract is the swapper.
+abstract contract AggregatorSetup is VaultSetup {
+    using StateLibrary for IPoolManager;
+
+    uint256 internal constant MAKERS = 4;
+    uint16 internal constant REF_TOLERANCE_BPS = 10;
+    uint8 internal constant REF_QUORUM = 3;
+    uint32 internal constant VENUE_GAS = 300_000;
+    uint256 internal constant LEG_GAS = 500_000;
+    uint256 internal constant READ_GAS = 1_000_000;
+    int24 internal constant RECENTER_HALF_WIDTH = 300;
+    int24 internal constant RECENTER_MIN_DRIFT = 150;
+    uint160 internal constant FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
+    AggregatorVaultHook internal vault;
+    PropAmmReference internal propRef;
+    BlockReference internal blockRef;
+    MockMaker[] internal makers;
+    IERC20 internal token0;
+    IERC20 internal token1;
+
+    function _deployAggregator() internal {
+        deployFreshManagerAndRouters();
+        (currency0, currency1) = deployMintAndApprove2Currencies();
+        token0 = IERC20(Currency.unwrap(currency0));
+        token1 = IERC20(Currency.unwrap(currency1));
+        curator = vm.addr(curatorKey);
+
+        address[] memory list = new address[](MAKERS);
+        for (uint256 i; i < MAKERS; ++i) {
+            MockMaker maker = new MockMaker(manager, address(token1), address(token0), 0, 0);
+            token0.transfer(address(maker), 1e30);
+            token1.transfer(address(maker), 1e30);
+            maker.noteBalances();
+            makers.push(maker);
+            list[i] = address(maker);
+        }
+        _setMid(MID);
+        propRef = new PropAmmReference(
+            address(token1),
+            address(token0),
+            1 ether,
+            list,
+            PropAmmReference.Config(REF_TOLERANCE_BPS, REF_QUORUM, VENUE_GAS)
+        );
+        blockRef = new BlockReference(propRef, READ_GAS);
+
+        vault = _deployAggregatorVault(_params(blockRef, currency0, currency1));
+        (hook, poolKey) = (vault, vault.poolKey());
+        int24 centre = _refTick(MID);
+        vault.initializePool(vault.referenceSqrtPriceX96(MID), centre - HALF_WIDTH, centre + HALF_WIDTH);
+
+        _fund(alice);
+        _fund(bob);
+    }
+
+    function _deployAggregatorVault(CuratedVaultHook.Params memory params) internal returns (AggregatorVaultHook) {
+        (, bytes32 salt) = _find(FLAGS, _constructorArgs(params));
+        return _create(params, salt);
+    }
+
+    /// @dev A CREATE2 salt whose address carries exactly `flags`.
+    function _find(uint160 flags, bytes memory args) internal view returns (address, bytes32) {
+        return HookMiner.find(address(this), flags, type(AggregatorVaultHook).creationCode, args);
+    }
+
+    function _constructorArgs(CuratedVaultHook.Params memory params) internal pure virtual returns (bytes memory) {
+        return abi.encode(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, LEG_GAS);
+    }
+
+    function _create(CuratedVaultHook.Params memory params, bytes32 salt)
+        internal
+        virtual
+        returns (AggregatorVaultHook)
+    {
+        return new AggregatorVaultHook{salt: salt}(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, LEG_GAS);
+    }
+
+    //----------//
+    // Helpers  //
+    //----------//
+
+    /// @dev Every maker quotes around `mid`. Maker i's half spread is (2 + i) tenths of a basis
+    /// point, so maker 0 quotes best on both sides, then 1, then 2.
+    function _setMid(uint256 mid) internal {
+        for (uint256 i; i < makers.length; ++i) {
+            uint256 half = mid * (2 + i) / 100_000;
+            makers[i].setPrices(mid - half, mid + half);
+        }
+    }
+
+    /// @dev Sells exactly `amountIn` of currency0 (`zeroForOne`) or of currency1, with no price limit.
+    function _swap(bool zeroForOne, uint256 amountIn) internal returns (BalanceDelta) {
+        return _swap(zeroForOne, amountIn, zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1);
+    }
+
+    function _swap(bool zeroForOne, uint256 amountIn, uint160 sqrtPriceLimitX96) internal returns (BalanceDelta) {
+        return swapRouter.swap(
+            poolKey,
+            SwapParams(zeroForOne, -int256(amountIn), sqrtPriceLimitX96),
+            PoolSwapTest.TestSettings(false, false),
+            ""
+        );
+    }
+
+    /// @dev What the PoolManager reverts with when `beforeSwap` reverts with `reason`.
+    function _hookRevert(bytes memory reason) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(vault),
+            IHooks.beforeSwap.selector,
+            reason,
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+    }
+
+    function _poolPrice() internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
+    }
+
+    function _swapsOf(uint256 from, uint256 to) internal view returns (uint256 total) {
+        for (uint256 i = from; i < to; ++i) {
+            total += makers[i].swaps();
+        }
+    }
+}
