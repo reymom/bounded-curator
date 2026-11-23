@@ -20,6 +20,10 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// that `recenter` and the curator's intents use. A swap without a reading of its own block
 /// reverts `NoFreshPrice`.
 ///
+/// The pool's liquidity, which is the vault's position, trades only when the pool's price is
+/// already on the side of that reading's mid the swap moves it towards, so it never trades through
+/// the mid. Everything else goes to the makers. See `AggregatorLib`.
+///
 /// Only swaps of an exact input are filled. A swap that names its output reverts.
 ///
 /// @dev Hook permissions: those of the vault, plus `beforeSwap` and `beforeSwapReturnDelta`.
@@ -73,7 +77,13 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         returns (bytes4, BeforeSwapDelta, uint24)
     {
         (int128 specified, int128 unspecified) = AggregatorLib.fill(
-            AggregatorLib.Config({manager: poolManager, blockReference: blockReference, legGas: legGas}),
+            AggregatorLib.Config({
+                manager: poolManager,
+                blockReference: blockReference,
+                legGas: legGas,
+                tickLower: _position.tickLower,
+                tickUpper: _position.tickUpper
+            }),
             key,
             sender,
             params

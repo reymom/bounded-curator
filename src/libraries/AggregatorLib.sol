@@ -2,11 +2,18 @@
 pragma solidity ^0.8.26;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {Position} from "@uniswap/v4-core/src/libraries/Position.sol";
+import {ProtocolFeeLibrary} from "@uniswap/v4-core/src/libraries/ProtocolFeeLibrary.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {SwapMath} from "@uniswap/v4-core/src/libraries/SwapMath.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 
 import {BlockReference} from "../BlockReference.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
@@ -22,23 +29,55 @@ interface IMakerLeg {
 
 /// @title AggregatorLib
 /// @notice The swap path of the aggregator vault: what a swap of the vault's pool trades with the
-/// makers behind the price reference, from inside `beforeSwap`.
+/// makers behind the price reference, from inside `beforeSwap`, and what it leaves to the pool's
+/// own liquidity.
+///
+/// The rule for the pool's liquidity, which is the vault's position: it trades only when the
+/// pool's price is already on the side of the block's reference mid that the swap moves it
+/// towards. A swap that sells currency0 lowers the pool's price, so it may trade with the position
+/// only while the price is at or below the mid; one that sells currency1, only at or above. A swap
+/// moves the price one way, so a position that starts on that side of the mid never trades through
+/// it: the vault buys below the mid and sells above it, and the pool's fee is on top. Otherwise the
+/// whole swap goes to the makers.
+///
+/// When the position may trade, the swap is split by what pays the swapper most: the position
+/// takes the input up to the price at which one more unit pays less than the best maker's quote,
+/// and the maker takes the rest.
 /// @dev Deployed once and called by the vault through delegatecall (its external functions), which
 /// keeps the vault under the contract size limit. Inside them `address(this)` is the vault and the
 /// PoolManager sees the vault as the caller.
 library AggregatorLib {
+    using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
 
-    /// @notice What the vault fixed at deployment, as the library needs it.
+    /// @notice What the vault fixed at deployment and where its position is, as the library needs them.
     /// @param legGas Gas given to each maker leg.
+    /// @param tickLower Lower tick of the vault's position. Same for `tickUpper`.
     struct Config {
         IPoolManager manager;
         BlockReference blockReference;
         uint256 legGas;
+        int24 tickLower;
+        int24 tickUpper;
+    }
+
+    /// @dev A swap as it is being filled.
+    /// @param rest Input not yet given to anyone.
+    /// @param makerIn Input the makers took. Same for `makerOut`, the output they paid in.
+    /// @param open Whether the position may trade: the gate.
+    struct Fill {
+        Currency currencyIn;
+        Currency currencyOut;
+        uint256 rest;
+        uint256 makerIn;
+        uint256 makerOut;
+        bool open;
     }
 
     /// @dev Token amounts in a v4 pool fit a signed 128-bit balance change.
     uint256 internal constant MAX_AMOUNT = uint256(uint128(type(int128).max));
+    uint256 internal constant PIPS = 1_000_000;
+    uint256 internal constant Q192 = 1 << 192;
 
     /// @notice The hook's part of a swap, as Uniswap's aggregator hooks report it.
     /// @dev The event of `IAggregatorHook` in Uniswap's v4-hooks-public (MIT), commit c45509f,
@@ -59,10 +98,11 @@ library AggregatorLib {
     /// input taken, at least `minAmountOut` of the output paid in.
     error LegShortfall(uint256 paid, uint256 minAmountOut);
 
-    /// @notice Fills an exact-input swap with the maker that quotes its size best.
+    /// @notice Fills what the makers take of an exact-input swap and leaves the rest to the pool.
     /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. What it returns
     /// closes the vault's balance at the PoolManager: the input the makers took, the output they
-    /// paid in.
+    /// paid in. The PoolManager swaps the input left over against the pool's liquidity, under the
+    /// swapper's price limit.
     /// @param sender The swapper, as the PoolManager names it.
     /// @return specified The input the hook's part took, which the PoolManager takes off the swap.
     /// @return unspecified The output the hook's part owes the swapper, negative.
@@ -71,29 +111,129 @@ library AggregatorLib {
         returns (int128 specified, int128 unspecified)
     {
         if (params.amountSpecified >= 0) revert ExactOutputNotSupported();
-        uint256 amountIn = uint256(-params.amountSpecified);
-        if (amountIn > MAX_AMOUNT) revert AmountTooLarge();
-        (Currency currencyIn, Currency currencyOut) =
+        Fill memory f;
+        f.rest = uint256(-params.amountSpecified);
+        if (f.rest > MAX_AMOUNT) revert AmountTooLarge();
+        (f.currencyIn, f.currencyOut) =
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
 
-        (bool ok,, IPriceReference.Quote memory best,) =
-            c.blockReference.readWithQuote(Currency.unwrap(currencyIn), amountIn);
+        (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best,) =
+            c.blockReference.readWithQuote(Currency.unwrap(f.currencyIn), f.rest);
         if (!ok) revert NoFreshPrice();
-        if (best.venue == address(0)) revert NoMakerFill();
 
-        uint256 paid = IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
-            best.venue, currencyIn, currencyOut, amountIn, best.amountOut
-        );
+        uint256 toMaker = f.rest - _curvePart(c, key.toId(), params, f, reading.sqrtPriceX96, best.amountOut);
+        if (toMaker != 0) _makerPart(c, f, best, toMaker);
 
         // The construction of the return delta follows `_innerBeforeSwap` of `BaseAggregatorHook`
         // in Uniswap's v4-hooks-public (MIT), commit c45509f,
-        // src/aggregator-hooks/BaseAggregatorHook.sol: the specified side cancels what the hook
-        // filled, the unspecified side is what it owes for it.
-        specified = int128(uint128(amountIn));
-        unspecified = -int128(uint128(paid));
+        // src/aggregator-hooks/BaseAggregatorHook.sol: the specified side takes what the hook
+        // filled off the swap, the unspecified side is what the hook owes for it.
+        specified = int128(uint128(f.makerIn));
+        unspecified = -int128(uint128(f.makerOut));
         (int256 amount0, int256 amount1) =
-            params.zeroForOne ? (-int256(amountIn), int256(paid)) : (int256(paid), -int256(amountIn));
+            params.zeroForOne ? (-int256(f.makerIn), int256(f.makerOut)) : (int256(f.makerOut), -int256(f.makerIn));
         emit HookSwap(key.toId(), sender, amount0, amount1, 0);
+    }
+
+    /// @dev Sets the gate and returns the input the position should take: none when the gate is
+    /// shut, and otherwise what moves the pool's price to where one more unit pays the swapper
+    /// less than the maker's quote, or to the end of the position's range, or to the swapper's
+    /// price limit, whichever comes first.
+    /// @param refSqrtPriceX96 The block's reference mid, as a pool price.
+    /// @param makerOut The best maker's quote for all of `f.rest`, zero when there is none.
+    function _curvePart(
+        Config memory c,
+        PoolId poolId,
+        SwapParams calldata params,
+        Fill memory f,
+        uint160 refSqrtPriceX96,
+        uint256 makerOut
+    ) private view returns (uint256) {
+        (uint160 sqrtPriceX96, uint24 swapFee) = _priceAndFee(c.manager, poolId, params.zeroForOne);
+        f.open = params.zeroForOne ? sqrtPriceX96 <= refSqrtPriceX96 : sqrtPriceX96 >= refSqrtPriceX96;
+        if (!f.open || f.rest == 0 || swapFee >= PIPS) return 0;
+
+        uint128 liquidity = c.manager
+            .getPositionLiquidity(
+                poolId, Position.calculatePositionKey(address(this), c.tickLower, c.tickUpper, bytes32(0))
+            );
+        if (liquidity == 0) return 0;
+
+        // The position is the pool's only liquidity, so the swap trades from the pool's price,
+        // or from the near end of the range when the price is outside it, to `end`.
+        uint160 start = sqrtPriceX96;
+        uint160 end = _indifference(params.zeroForOne, f.rest, makerOut, swapFee);
+        uint160 limit = params.sqrtPriceLimitX96;
+        if (params.zeroForOne) {
+            uint160 lower = TickMath.getSqrtPriceAtTick(c.tickLower);
+            if (start > TickMath.getSqrtPriceAtTick(c.tickUpper)) start = TickMath.getSqrtPriceAtTick(c.tickUpper);
+            if (end < lower) end = lower;
+            if (end < limit) end = limit;
+            if (end >= start) return 0;
+        } else {
+            uint160 upper = TickMath.getSqrtPriceAtTick(c.tickUpper);
+            if (start < TickMath.getSqrtPriceAtTick(c.tickLower)) start = TickMath.getSqrtPriceAtTick(c.tickLower);
+            if (end > upper) end = upper;
+            if (end > limit) end = limit;
+            if (end <= start) return 0;
+        }
+        (, uint256 amountIn,, uint256 feeAmount) =
+            SwapMath.computeSwapStep(start, end, liquidity, -int256(f.rest), swapFee);
+        return amountIn + feeAmount;
+    }
+
+    /// @dev The pool's price and the fee the PoolManager's swap charges on the input: the pool's,
+    /// with the protocol's for this direction on top.
+    function _priceAndFee(IPoolManager manager, PoolId poolId, bool zeroForOne)
+        private
+        view
+        returns (uint160 sqrtPriceX96, uint24 swapFee)
+    {
+        uint24 protocolFee;
+        (sqrtPriceX96,, protocolFee, swapFee) = manager.getSlot0(poolId);
+        uint16 protocol = zeroForOne
+            ? ProtocolFeeLibrary.getZeroForOneFee(protocolFee)
+            : ProtocolFeeLibrary.getOneForZeroFee(protocolFee);
+        if (protocol != 0) swapFee = ProtocolFeeLibrary.calculateSwapFee(protocol, swapFee);
+    }
+
+    /// @dev The pool price at which the pool's liquidity pays the swapper, for one more unit of
+    /// input after `swapFee`, what the maker pays on average: `makerOut` for `amountIn`. With no
+    /// quote it is the far end of the price axis, so the position takes all it can.
+    function _indifference(bool zeroForOne, uint256 amountIn, uint256 makerOut, uint24 swapFee)
+        private
+        pure
+        returns (uint160)
+    {
+        if (makerOut > MAX_AMOUNT) makerOut = 0;
+        // The pool's price is currency1 per currency0. Selling currency0, the pool pays
+        // `price * (1 - fee)` per unit; selling currency1, `(1 - fee) / price`.
+        (uint256 numerator, uint256 denominator) =
+            zeroForOne ? (makerOut * PIPS, amountIn * (PIPS - swapFee)) : (amountIn * (PIPS - swapFee), makerOut * PIPS);
+        if (denominator == 0 || numerator / denominator >= 1 << 63) return TickMath.MAX_SQRT_PRICE - 1;
+        uint256 root = FixedPointMathLib.sqrt(FullMath.mulDiv(numerator, Q192, denominator));
+        if (root <= TickMath.MIN_SQRT_PRICE) return TickMath.MIN_SQRT_PRICE + 1;
+        if (root >= TickMath.MAX_SQRT_PRICE) return TickMath.MAX_SQRT_PRICE - 1;
+        return uint160(root);
+    }
+
+    /// @dev Gives `amountIn` of the swap to the maker that quoted it best, for no less than its
+    /// quote for that part. When the maker does not fill and the gate is shut, the swap reverts;
+    /// when the gate is open, the part stays with the pool.
+    function _makerPart(Config memory c, Fill memory f, IPriceReference.Quote memory best, uint256 amountIn) private {
+        if (best.venue != address(0)) {
+            uint256 minAmountOut = FullMath.mulDiv(best.amountOut, amountIn, f.rest);
+            try IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
+                best.venue, f.currencyIn, f.currencyOut, amountIn, minAmountOut
+            ) returns (
+                uint256 paid
+            ) {
+                f.makerIn += amountIn;
+                f.makerOut += paid;
+                return;
+            } catch {}
+        }
+        if (!f.open) revert NoMakerFill();
     }
 
     /// @notice One maker leg: `amountIn` goes from the PoolManager to the maker, the maker pays the

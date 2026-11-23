@@ -9,7 +9,8 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
-import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -47,6 +48,8 @@ abstract contract AggregatorSetup is VaultSetup {
     MockMaker[] internal makers;
     IERC20 internal token0;
     IERC20 internal token1;
+    /// @dev The pool with the vault's pool's currencies, fee and tick spacing, and no hook.
+    PoolKey internal hooklessKey;
 
     function _deployAggregator() internal {
         deployFreshManagerAndRouters();
@@ -81,6 +84,16 @@ abstract contract AggregatorSetup is VaultSetup {
 
         _fund(alice);
         _fund(bob);
+
+        // A maker leg is paid from the PoolManager's balance before the swapper pays in. On mainnet
+        // the PoolManager holds every pool's tokens; here a hookless pool gives it that depth.
+        hooklessKey = PoolKey(currency0, currency1, FEE, SPACING, IHooks(address(0)));
+        manager.initialize(hooklessKey, vault.referenceSqrtPriceX96(MID));
+        modifyLiquidityRouter.modifyLiquidity(
+            hooklessKey,
+            ModifyLiquidityParams(TickMath.minUsableTick(SPACING), TickMath.maxUsableTick(SPACING), 1e20, bytes32(0)),
+            ""
+        );
     }
 
     function _deployAggregatorVault(CuratedVaultHook.Params memory params) internal returns (AggregatorVaultHook) {
