@@ -17,8 +17,10 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// makers behind the vault's price reference, from inside `beforeSwap`.
 ///
 /// One price path. The vault's `BlockReference` gives the swap path the same reading of the block
-/// that `recenter` and the curator's intents use. A swap without a reading of its own block
-/// reverts `NoFreshPrice`.
+/// that `recenter` and the curator's intents use, and whichever of them comes first in a block
+/// takes it. A swap that comes first sells a dust amount of its input to every maker before the
+/// reference is read. A swap without a reading of its own block reverts `NoFreshPrice`: the
+/// pool's liquidity is never a fallback for a missing price.
 ///
 /// The pool's liquidity, which is the vault's position, trades only when the pool's price is
 /// already on the side of that reading's mid the swap moves it towards, so it never trades through
@@ -35,18 +37,36 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// is held for the whole of `beforeSwap`: a maker called during a swap cannot deposit, withdraw,
 /// rebalance, recentre or swap this pool.
 contract AggregatorVaultHook is RecenteringVaultHook {
+    /// @notice What the swap path is deployed with.
+    /// @param legGas See `legGas`.
+    /// @param dust0 See `dust0`. Same for `dust1`.
+    struct Aggregation {
+        uint256 legGas;
+        uint256 dust0;
+        uint256 dust1;
+    }
+
     /// @notice Gas given to each maker leg, fixed at deployment, so a maker that burns gas cannot
     /// take the swap's.
     uint256 public immutable legGas;
+    /// @notice What the first swap of a block sells to each maker before the reference is read,
+    /// when the swap sells currency0. Fixed at deployment.
+    uint256 public immutable dust0;
+    /// @notice The same, when the swap sells currency1.
+    uint256 public immutable dust1;
 
     error InvalidAggregation();
 
-    /// @param legGas_ See `legGas`.
-    constructor(Params memory p, int24 recenterHalfWidth_, int24 recenterMinDrift_, uint256 legGas_)
+    constructor(Params memory p, int24 recenterHalfWidth_, int24 recenterMinDrift_, Aggregation memory a)
         RecenteringVaultHook(p, recenterHalfWidth_, recenterMinDrift_)
     {
-        if (legGas_ == 0) revert InvalidAggregation();
-        legGas = legGas_;
+        // A read that may store starts with `minReadGas` left. When that is at least a leg's gas
+        // and the 64th its call keeps back, every dust leg before the read had its full
+        // allowance: a swap sent with little gas cannot have the reading formed from fewer makers.
+        if (a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0 || blockReference.minReadGas() < a.legGas * 64 / 63) {
+            revert InvalidAggregation();
+        }
+        (legGas, dust0, dust1) = (a.legGas, a.dust0, a.dust1);
     }
 
     //-------------------//
@@ -81,6 +101,8 @@ contract AggregatorVaultHook is RecenteringVaultHook {
                 manager: poolManager,
                 blockReference: blockReference,
                 legGas: legGas,
+                dust0: dust0,
+                dust1: dust1,
                 tickLower: _position.tickLower,
                 tickUpper: _position.tickUpper
             }),

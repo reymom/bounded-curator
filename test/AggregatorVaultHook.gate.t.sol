@@ -126,12 +126,14 @@ contract AggregatorGateTest is AggregatorSetup {
     //----------//
 
     /// @dev Every maker quotes around `mid` with a half spread of `tenths` tenths of a basis point,
-    /// maker i one tenth wider than maker i - 1.
+    /// maker i one tenth wider than maker i - 1, and the block's reading is taken there, so the
+    /// swap that follows sells no dust.
     function _setQuotes(uint256 mid, uint256 tenths) internal {
         for (uint256 i; i < makers.length; ++i) {
             uint256 half = mid * (tenths + i) / 100_000;
             makers[i].setPrices(mid - half, mid + half);
         }
+        _readFirst();
     }
 
     function _mid() internal view returns (BlockReference.BlockReading memory reading) {

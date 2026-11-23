@@ -19,6 +19,11 @@ import {BlockReference} from "../BlockReference.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
 import {IPropAMM} from "../interfaces/IPropAMM.sol";
 
+/// @notice The venues of a `PropAmmReference`, as its `venues` getter returns them.
+interface IReferenceVenues {
+    function venues() external view returns (address[] memory);
+}
+
 /// @notice The one function of the hook the library calls back: a maker leg as a call the hook makes
 /// to itself, so that a leg that fails is undone on its own.
 interface IMakerLeg {
@@ -43,6 +48,25 @@ interface IMakerLeg {
 /// When the position may trade, the swap is split by what pays the swapper most: the position
 /// takes the input up to the price at which one more unit pays less than the best maker's quote,
 /// and the maker takes the rest.
+///
+/// The makers are the venues of the price reference, and nobody else. The first swap of a block,
+/// when the block has no reading yet, sells a fixed dust amount of its own input to each of them
+/// before the reference is read: a builder that lands a maker's quote only for a transaction that
+/// trades with that maker then lands them all, and the reading is formed from makers the swap has
+/// traded with. Every later swap, recentre and curator intent of the block uses that reading.
+///
+/// What a maker can and cannot do to a swap:
+/// - Each leg is a call the vault makes to itself with `legGas`, so a maker that reverts, burns
+///   gas or returns oversized data costs that leg and no more. The leg is undone and the next
+///   best of the three quoting venues is tried, for no less than its own quote.
+/// - A leg counts only what the PoolManager credited to the vault. A maker that pays short, pays
+///   elsewhere, settles its payment in its own name or touches the vault's other balance fails
+///   its leg.
+/// - A maker's part must pay, on average, no worse than the swapper's price limit.
+/// - When no maker fills its part: with the gate open the part stays with the pool, under the
+///   swapper's price limit; with the gate shut the swap reverts `NoMakerFill`.
+/// - A leg pays the maker from the PoolManager's balance of the input currency, before the
+///   swapper pays in. A leg larger than that balance fails like any other.
 /// @dev Deployed once and called by the vault through delegatecall (its external functions), which
 /// keeps the vault under the contract size limit. Inside them `address(this)` is the vault and the
 /// PoolManager sees the vault as the caller.
@@ -52,11 +76,15 @@ library AggregatorLib {
 
     /// @notice What the vault fixed at deployment and where its position is, as the library needs them.
     /// @param legGas Gas given to each maker leg.
+    /// @param dust0 What the first swap of a block sells to each maker when it sells currency0.
+    /// Same for `dust1`.
     /// @param tickLower Lower tick of the vault's position. Same for `tickUpper`.
     struct Config {
         IPoolManager manager;
         BlockReference blockReference;
         uint256 legGas;
+        uint256 dust0;
+        uint256 dust1;
         int24 tickLower;
         int24 tickUpper;
     }
@@ -77,6 +105,7 @@ library AggregatorLib {
     /// @dev Token amounts in a v4 pool fit a signed 128-bit balance change.
     uint256 internal constant MAX_AMOUNT = uint256(uint128(type(int128).max));
     uint256 internal constant PIPS = 1_000_000;
+    uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q192 = 1 << 192;
 
     /// @notice The hook's part of a swap, as Uniswap's aggregator hooks report it.
@@ -117,12 +146,16 @@ library AggregatorLib {
         (f.currencyIn, f.currencyOut) =
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
 
-        (bool ok, BlockReference.BlockReading memory reading, IPriceReference.Quote memory best,) =
-            c.blockReference.readWithQuote(Currency.unwrap(f.currencyIn), f.rest);
+        (bool ok, BlockReference.BlockReading memory reading) = c.blockReference.stored();
+        if (!ok) _wake(c, f, params.zeroForOne ? c.dust0 : c.dust1);
+
+        IPriceReference.Quote memory best;
+        (ok, reading, best,) = c.blockReference.readWithQuote(Currency.unwrap(f.currencyIn), f.rest);
         if (!ok) revert NoFreshPrice();
 
         uint256 toMaker = f.rest - _curvePart(c, key.toId(), params, f, reading.sqrtPriceX96, best.amountOut);
-        if (toMaker != 0) _makerPart(c, f, best, toMaker);
+        if (toMaker != 0) _makerPart(c, f, best, toMaker, _limitFloor(params, toMaker));
+        if (f.makerOut > MAX_AMOUNT) revert AmountTooLarge();
 
         // The construction of the return delta follows `_innerBeforeSwap` of `BaseAggregatorHook`
         // in Uniswap's v4-hooks-public (MIT), commit c45509f,
@@ -217,14 +250,46 @@ library AggregatorLib {
         return uint160(root);
     }
 
-    /// @dev Gives `amountIn` of the swap to the maker that quoted it best, for no less than its
-    /// quote for that part. When the maker does not fill and the gate is shut, the swap reverts;
-    /// when the gate is open, the part stays with the pool.
-    function _makerPart(Config memory c, Fill memory f, IPriceReference.Quote memory best, uint256 amountIn) private {
-        if (best.venue != address(0)) {
-            uint256 minAmountOut = FullMath.mulDiv(best.amountOut, amountIn, f.rest);
+    /// @dev Sells `dust` of the swap's input to every venue of the price reference, each as a leg
+    /// of its own that must pay something. A leg that fails is skipped. Nothing is sold when the
+    /// swap is smaller than the dust for every venue.
+    function _wake(Config memory c, Fill memory f, uint256 dust) private {
+        address[] memory venues = IReferenceVenues(address(c.blockReference.priceReference())).venues();
+        if (dust * venues.length > f.rest) return;
+        for (uint256 i; i < venues.length; ++i) {
             try IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
-                best.venue, f.currencyIn, f.currencyOut, amountIn, minAmountOut
+                venues[i], f.currencyIn, f.currencyOut, dust, 1
+            ) returns (
+                uint256 paid
+            ) {
+                f.rest -= dust;
+                f.makerIn += dust;
+                f.makerOut += paid;
+            } catch {}
+        }
+    }
+
+    /// @dev Gives `amountIn` of the swap to the first of the three best quoting venues that fills
+    /// it, each for no less than its own quote for that part and never for less than `floor`.
+    /// When none fills and the gate is shut, the swap reverts; when the gate is open, the part
+    /// stays with the pool.
+    function _makerPart(
+        Config memory c,
+        Fill memory f,
+        IPriceReference.Quote memory best,
+        uint256 amountIn,
+        uint256 floor
+    ) private {
+        for (uint256 i; i < 3; ++i) {
+            (address venue, uint256 quoted) = i == 0
+                ? (best.venue, best.amountOut)
+                : (best.nextVenues[i - 1], best.nextAmountsOut[i - 1]);
+            if (venue == address(0)) break;
+            uint256 minAmountOut = FullMath.mulDiv(quoted, amountIn, f.rest);
+            // A quote that is worse than the swapper's price limit is not asked for.
+            if (minAmountOut < floor || minAmountOut == 0) continue;
+            try IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
+                venue, f.currencyIn, f.currencyOut, amountIn, minAmountOut
             ) returns (
                 uint256 paid
             ) {
@@ -234,6 +299,17 @@ library AggregatorLib {
             } catch {}
         }
         if (!f.open) revert NoMakerFill();
+    }
+
+    /// @dev The least output for `amountIn` whose average price is within the swapper's price
+    /// limit. The pool price is currency1 per currency0, so selling currency0 it is
+    /// `amountIn * limit`, and selling currency1 `amountIn / limit`.
+    function _limitFloor(SwapParams calldata params, uint256 amountIn) private pure returns (uint256) {
+        uint256 limit = params.sqrtPriceLimitX96;
+        if (limit == 0) return type(uint256).max;
+        return params.zeroForOne
+            ? FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(amountIn, limit, Q96), limit, Q96)
+            : FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(amountIn, Q96, limit), Q96, limit);
     }
 
     /// @notice One maker leg: `amountIn` goes from the PoolManager to the maker, the maker pays the

@@ -36,7 +36,10 @@ abstract contract AggregatorSetup is VaultSetup {
     uint256 internal constant LEG_GAS = 500_000;
     uint256 internal constant READ_GAS = 1_000_000;
     int24 internal constant RECENTER_HALF_WIDTH = 300;
-    int24 internal constant RECENTER_MIN_DRIFT = 150;
+    int24 internal constant RECENTER_MIN_DRIFT = 0;
+    // What the first swap of a block sells to each maker: 0.18 "USDC" or 0.0001 "WETH".
+    uint256 internal constant DUST0 = 0.18e6;
+    uint256 internal constant DUST1 = 0.0001 ether;
     uint160 internal constant FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
@@ -107,7 +110,7 @@ abstract contract AggregatorSetup is VaultSetup {
     }
 
     function _constructorArgs(CuratedVaultHook.Params memory params) internal pure virtual returns (bytes memory) {
-        return abi.encode(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, LEG_GAS);
+        return abi.encode(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, _aggregation());
     }
 
     function _create(CuratedVaultHook.Params memory params, bytes32 salt)
@@ -115,7 +118,11 @@ abstract contract AggregatorSetup is VaultSetup {
         virtual
         returns (AggregatorVaultHook)
     {
-        return new AggregatorVaultHook{salt: salt}(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, LEG_GAS);
+        return new AggregatorVaultHook{salt: salt}(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, _aggregation());
+    }
+
+    function _aggregation() internal pure virtual returns (AggregatorVaultHook.Aggregation memory) {
+        return AggregatorVaultHook.Aggregation({legGas: LEG_GAS, dust0: DUST0, dust1: DUST1});
     }
 
     //----------//
@@ -129,6 +136,12 @@ abstract contract AggregatorSetup is VaultSetup {
             uint256 half = mid * (2 + i) / 100_000;
             makers[i].setPrices(mid - half, mid + half);
         }
+    }
+
+    /// @dev Somebody reads the reference first in this block, so the next swap sells no dust.
+    function _readFirst() internal {
+        vm.prank(makeAddr("reader"));
+        blockRef.read();
     }
 
     /// @dev Sells exactly `amountIn` of currency0 (`zeroForOne`) or of currency1, with no price limit.

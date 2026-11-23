@@ -63,10 +63,13 @@ contract AggregatorVaultHookTest is AggregatorSetup {
     // A filled swap   //
     //-----------------//
 
+    // The block's reading is taken before these swaps, so they sell no dust: see the wake's tests.
+
     /// @dev Currency0 in: the swapper sells "USDC" for "WETH". The whole size goes to the maker
     /// with the best quote, the PoolManager pays the maker and is paid by it, and the vault ends
     /// with no balance open.
     function test_fill_zeroForOne_theBestMakerFillsAndTheDeltasClose() public {
+        _readFirst();
         uint256 amountIn = 1_800e6;
         uint256 expected = amountIn * 1e18 / makers[0].ask();
         uint256 makerIn = token0.balanceOf(address(makers[0]));
@@ -95,6 +98,7 @@ contract AggregatorVaultHookTest is AggregatorSetup {
     }
 
     function test_fill_oneForZero_theBestMakerFillsAndTheDeltasClose() public {
+        _readFirst();
         uint256 amountIn = 1 ether;
         uint256 expected = amountIn * makers[0].bid() / 1e18;
         uint256 swapperOut = token0.balanceOf(address(this));
