@@ -5,6 +5,7 @@ import {console2} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
@@ -14,6 +15,7 @@ import {AggregatorVaultHook} from "../src/AggregatorVaultHook.sol";
 import {BlockReference} from "../src/BlockReference.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
 import {AggregatorLib} from "../src/libraries/AggregatorLib.sol";
+import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
 import {AggregatorSetup} from "./utils/AggregatorSetup.sol";
 import {TitanFixture} from "./utils/TitanFixture.sol";
 import {VaultValue} from "./utils/VaultValue.sol";
@@ -176,6 +178,46 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         assertEq(reading.mid, FIXTURE_MID, "the fixture's mid");
         assertGe(_valueAt(reading.mid), valueBefore);
         console2.log("  pool price moved", _poolPrice() != price);
+    }
+
+    /// @dev A sale far larger than the makers quote, with a price limit 3% away, leaves the pool's
+    /// price at that limit. In the same block anyone recentres: the empty pool's price is set to
+    /// the block's reading and the range is placed around it.
+    function test_fork_recenter_resetsThePushedPoolToTheReading() public {
+        _recenterAfterASaleTo(vault.referenceSqrtPriceX96(FIXTURE_MID * 97 / 100));
+    }
+
+    /// @dev The same sale with no price limit runs the pool's price past the end of the range to
+    /// the end of the price axis. The recentre walks all the way back: its most expensive case.
+    function test_fork_recenter_resetsFromTheEndOfThePriceAxis() public {
+        _recenterAfterASaleTo(TickMath.MAX_SQRT_PRICE - 1);
+    }
+
+    function _recenterAfterASaleTo(uint160 limit) internal {
+        deal(WETH, address(this), 1_000_000 ether);
+        _swap(false, 500_000 ether, limit);
+        assertEq(_poolPrice(), limit);
+        (, BlockReference.BlockReading memory reading) = blockRef.stored();
+        uint256 deviation = ReferencePrice.deviationBps(_poolPrice(), reading.sqrtPriceX96);
+        if (deviation < 10_000) console2.log("pool's distance from the reading before the recentre, bps", deviation);
+        assertGt(deviation, POOL_DEVIATION_CEILING_BPS);
+        uint256 value = _valueAt(reading.mid);
+
+        uint256 gasBefore = gasleft();
+        vm.prank(bob);
+        (int24 lower, int24 upper) = vault.recenter();
+        console2.log("recentre on the stored reading, gas", gasBefore - gasleft());
+
+        assertEq(_poolPrice(), reading.sqrtPriceX96);
+        (int24 expectedLower, int24 expectedUpper) = vault.recenterRange(reading.sqrtPriceX96);
+        assertEq(lower, expectedLower);
+        assertEq(upper, expectedUpper);
+        assertGt(vault.positionLiquidity(), 0);
+        assertApproxEqAbs(_valueAt(reading.mid), value, 3);
+
+        // The next swap of the block trades on the same reading.
+        BalanceDelta delta = _swap(true, 54e6);
+        assertEq(delta.amount0(), -int256(54e6));
     }
 
     /// @dev A block later, without new overrides, the makers' quotes are stale: no reading forms

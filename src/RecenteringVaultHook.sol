@@ -61,6 +61,7 @@ contract RecenteringVaultHook is CuratedVaultHook {
         uint256 refMid;
         uint256 venuesUsed;
         uint256 poolDeviationBps;
+        uint160 refSqrtPriceX96;
     }
 
     /// @notice Anyone recentred the position on the reference. No curator intent was involved.
@@ -126,6 +127,7 @@ contract RecenteringVaultHook is CuratedVaultHook {
         }
 
         poolManager.unlock(abi.encode(PositionLib.Action.Remove, ""));
+        _afterRemoval(move);
         (_position.tickLower, _position.tickUpper) = (move.lower, move.upper);
         (uint160 placedAt, uint128 liquidity) =
             abi.decode(poolManager.unlock(abi.encode(PositionLib.Action.Add, "")), (uint160, uint128));
@@ -147,7 +149,7 @@ contract RecenteringVaultHook is CuratedVaultHook {
 
         (bool ok, BlockReference.BlockReading memory reading) = blockReference.read();
         if (!ok) revert RebalanceRefused(Refusal.NoReference);
-        (move.refMid, move.venuesUsed) = (reading.mid, reading.venuesUsed);
+        (move.refMid, move.venuesUsed, move.refSqrtPriceX96) = (reading.mid, reading.venuesUsed, reading.sqrtPriceX96);
 
         (int24 tickLower_, int24 tickUpper_) = (_position.tickLower, _position.tickUpper);
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
@@ -161,6 +163,15 @@ contract RecenteringVaultHook is CuratedVaultHook {
         if (drift < uint256(int256(recenterMinDrift)) || (move.lower == tickLower_ && move.upper == tickUpper_)) {
             revert RecenterNotDue(drift);
         }
-        if (move.poolDeviationBps > poolDeviationCeilingBps) revert RebalanceRefused(Refusal.PoolOffReference);
+        if (move.poolDeviationBps > _recenterPoolCeilingBps()) revert RebalanceRefused(Refusal.PoolOffReference);
     }
+
+    /// @dev The largest distance of the pool's price from the reference at which a recentre executes.
+    function _recenterPoolCeilingBps() internal view virtual returns (uint256) {
+        return poolDeviationCeilingBps;
+    }
+
+    /// @dev Runs between the removal of the position and its placement in the new range, with the
+    /// pool empty. Nothing here.
+    function _afterRemoval(Recentre memory move) internal virtual {}
 }

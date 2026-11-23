@@ -652,7 +652,7 @@ contract CuratedVaultHook is BaseHook, ERC20, EIP712, IUnlockCallback, ICuratedV
     //------------------//
 
     /// @dev Everything the vault does inside the lock is in `PositionLib`, which runs as the vault.
-    function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
+    function unlockCallback(bytes calldata data) external virtual onlyPoolManager returns (bytes memory) {
         return PositionLib.callback(_position, poolManager, poolKey(), totalSupply(), data);
     }
 }

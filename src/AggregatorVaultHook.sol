@@ -24,6 +24,13 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// already on the side of that reading's mid the swap moves it towards, so it never trades through
 /// the mid. Everything else goes to the makers. See `AggregatorLib`.
 ///
+/// `recenter` differs from the recentering vault's in one rule. Swaps of this pool leave its
+/// price on the far side of the mid and nothing trades it back, so a recentre does not ask the
+/// pool's price to be near the reference. It removes the position, moves the empty pool's price to
+/// the block's reading, and places the new range around it. No liquidity is ever placed between a
+/// pushed price and the reference, which is what that rule guards against. The other checks stand:
+/// a reading of this block, the rate limit, the drift.
+///
 /// Depositors are paid `lpShareBps` of what the makers pay, donated to the position in the swap.
 ///
 /// Only swaps of an exact input are filled. A swap that names its output reverts.
@@ -91,6 +98,28 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         permissions.beforeAddLiquidity = true;
         permissions.beforeSwap = true;
         permissions.beforeSwapReturnDelta = true;
+    }
+
+    //-----------//
+    // Recentre  //
+    //-----------//
+
+    /// @dev A recentre of this vault executes at any distance of the pool's price from the
+    /// reference, because it does not place liquidity at that price: see `_afterRemoval`.
+    function _recenterPoolCeilingBps() internal pure override returns (uint256) {
+        return type(uint256).max;
+    }
+
+    /// @dev With the position removed the pool is empty: the vault is its only liquidity
+    /// provider. The pool's price is moved to the reference by a swap the vault makes itself,
+    /// which trades nothing and skips `beforeSwap`, and the new range is placed around that price.
+    function _afterRemoval(Recentre memory move) internal override {
+        poolManager.unlock(abi.encode(move.refSqrtPriceX96));
+    }
+
+    /// @dev The vault's unlocks, and the one above: all in the libraries, which run as the vault.
+    function unlockCallback(bytes calldata data) external override onlyPoolManager returns (bytes memory) {
+        return AggregatorLib.unlocked(_position, poolManager, poolKey(), totalSupply(), data);
     }
 
     //-------//

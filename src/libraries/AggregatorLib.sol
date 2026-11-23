@@ -17,6 +17,7 @@ import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 
 import {BlockReference} from "../BlockReference.sol";
+import {PositionLib} from "./PositionLib.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
 import {IPropAMM} from "../interfaces/IPropAMM.sol";
 
@@ -133,11 +134,36 @@ library AggregatorLib {
     /// @notice The swap names its output. Only swaps of an exact input are filled.
     error ExactOutputNotSupported();
     error AmountTooLarge();
+    /// @notice The pool's price is only moved while the pool has no liquidity.
+    error PoolNotEmpty();
     /// @notice No maker filled the part of the swap that was theirs.
     error NoMakerFill();
     /// @notice A maker left the vault's balance at the PoolManager other than a leg does: the
     /// input taken, at least `minAmountOut` of the output paid in.
     error LegShortfall(uint256 paid, uint256 minAmountOut);
+
+    /// @notice The vault's unlock callback. Data of one word is a pool price: the pool, which must
+    /// be empty, is moved to it by a swap of the vault's own. Anything else is `PositionLib`'s.
+    /// @dev A swap by the hook itself skips the hook's callbacks. With no liquidity it moves the
+    /// price to its limit and trades nothing, so no balance opens at the PoolManager.
+    function unlocked(
+        PositionLib.State storage position,
+        IPoolManager manager,
+        PoolKey memory key,
+        uint256 supply,
+        bytes calldata data
+    ) external returns (bytes memory) {
+        if (data.length != 32) return PositionLib.callback(position, manager, key, supply, data);
+
+        uint160 target = abi.decode(data, (uint160));
+        PoolId poolId = key.toId();
+        (uint160 sqrtPriceX96,,,) = manager.getSlot0(poolId);
+        if (manager.getLiquidity(poolId) != 0) revert PoolNotEmpty();
+        if (target != sqrtPriceX96) {
+            manager.swap(key, SwapParams(target < sqrtPriceX96, -1, target), "");
+        }
+        return "";
+    }
 
     /// @notice Fills what the makers take of an exact-input swap and leaves the rest to the pool.
     /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. What it returns
