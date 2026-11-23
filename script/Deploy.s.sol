@@ -9,6 +9,7 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
+import {AggregatorVaultHook} from "../src/AggregatorVaultHook.sol";
 import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
@@ -23,6 +24,7 @@ interface IUniswapV3Slot0 {
 /// See script/README.md.
 /// @dev `run` refuses any chain but 31337 unless `DEPLOY_MAINNET=true` is set. Every parameter has a
 /// default and an environment override. `RECENTER=true` deploys the recentering vault instead.
+/// `runAggregator` deploys the aggregator vault over a reference that is already deployed.
 contract Deploy is Script {
     /// @dev The deterministic deployment proxy `forge script` and anvil both use for CREATE2.
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
@@ -44,6 +46,9 @@ contract Deploy is Script {
         int24 minDrift;
     }
 
+    /// @dev The reference the live vault reads, deployed 19 Nov 2026: nine venues, quorum three.
+    address public constant LIVE_REFERENCE = 0x034e11d2edE32c789AD6BB6Bc325700f67AfD3cb;
+
     error LocalChainOnly(uint256 chainId);
     error Create2Failed();
     error BlockReferenceMismatch();
@@ -54,6 +59,89 @@ contract Deploy is Script {
         vm.startBroadcast(deployer);
         (priceReference, hook) = deploy(deployer);
         vm.stopBroadcast();
+    }
+
+    /// @notice Deploys the aggregator vault over `REFERENCE` (default: the live vault's reference):
+    /// `forge script script/Deploy.s.sol --sig "runAggregator()"`. The same guard as `run`.
+    function runAggregator() external returns (BlockReference blockReference, AggregatorVaultHook hook) {
+        if (block.chainid != 31337 && !vm.envOr("DEPLOY_MAINNET", false)) revert LocalChainOnly(block.chainid);
+        address deployer = msg.sender;
+        vm.startBroadcast(deployer);
+        (blockReference, hook) = deployAggregator(deployer, PropAmmReference(vm.envOr("REFERENCE", LIVE_REFERENCE)));
+        vm.stopBroadcast();
+    }
+
+    /// @notice The aggregator deployment: a block reference over `priceReference` (`BLOCK_REFERENCE`
+    /// reuses one), the swap library, which `forge` deploys and links, the aggregator vault at an
+    /// address mined for its four permissions, and its USDC/WETH pool.
+    /// @dev The pool starts at the reference's reading of this block when there is one, which
+    /// needs the makers' quotes of the block; otherwise at Uniswap v3's price, unless
+    /// `INIT_SQRT_PRICE_X96` gives one. The first recentre moves it to the reference either way.
+    /// The swap path's values: `LP_SHARE_BPS` (default 1), `LEG_GAS` (500,000), `DUST_USDC`
+    /// (0.1 USDC) and `DUST_WETH` (0.00005 WETH) sold to each maker by the first swap of a block.
+    function deployAggregator(address deployer, PropAmmReference priceReference)
+        public
+        returns (BlockReference blockReference, AggregatorVaultHook hook)
+    {
+        blockReference = _blockReference(priceReference);
+        CuratedVaultHook.Params memory params = _params(deployer, blockReference);
+        int24 halfWidth = int24(int256(vm.envOr("INIT_HALF_WIDTH", uint256(600))));
+        hook = _deployAggregator(params, halfWidth);
+
+        uint160 sqrtPriceX96 = uint160(vm.envOr("INIT_SQRT_PRICE_X96", uint256(0)));
+        bool atReference;
+        if (sqrtPriceX96 == 0) {
+            BlockReference.BlockReading memory reading;
+            (atReference, reading) = blockReference.read();
+            sqrtPriceX96 = reading.sqrtPriceX96;
+        }
+        if (sqrtPriceX96 == 0) (sqrtPriceX96,,,,,,) = IUniswapV3Slot0(UNISWAP_V3_USDC_WETH_005).slot0();
+        int24 centre = TickMath.getTickAtSqrtPrice(sqrtPriceX96) / params.tickSpacing * params.tickSpacing;
+        hook.initializePool(sqrtPriceX96, centre - halfWidth, centre + halfWidth);
+        uint256 shareCap = vm.envOr("SHARE_CAP", uint256(0));
+        if (shareCap != 0) hook.setShareCap(shareCap);
+
+        console2.log("PropAmmReference:", address(priceReference));
+        console2.log("BlockReference:", address(blockReference));
+        console2.log("AggregatorVaultHook:", address(hook));
+        console2.log("pool id:");
+        console2.logBytes32(PoolId.unwrap(hook.poolId()));
+        console2.log("pool initialised at the reference's reading of this block:", atReference);
+        console2.log("initial tick, range:");
+        console2.logInt(centre);
+        console2.logInt(centre - halfWidth);
+        console2.logInt(centre + halfWidth);
+    }
+
+    /// @dev The aggregator vault's address carries the vault's two permissions, `beforeSwap` and
+    /// its return delta. It recentres on ranges of `RECENTER_HALF_WIDTH` (default `halfWidth`)
+    /// once the reference has moved `RECENTER_MIN_DRIFT` (default half of it).
+    function _deployAggregator(CuratedVaultHook.Params memory params, int24 halfWidth)
+        internal
+        returns (AggregatorVaultHook hook)
+    {
+        int24 recenterHalfWidth = int24(int256(vm.envOr("RECENTER_HALF_WIDTH", uint256(int256(halfWidth)))));
+        bytes memory constructorArgs = abi.encode(
+            params,
+            recenterHalfWidth,
+            int24(int256(vm.envOr("RECENTER_MIN_DRIFT", uint256(int256(recenterHalfWidth / 2))))),
+            AggregatorVaultHook.Aggregation({
+                lpShareBps: vm.envOr("LP_SHARE_BPS", uint256(1)),
+                legGas: vm.envOr("LEG_GAS", uint256(500_000)),
+                dust0: vm.envOr("DUST_USDC", uint256(0.1e6)),
+                dust1: vm.envOr("DUST_WETH", uint256(0.00005 ether))
+            })
+        );
+        uint160 flags = uint160(
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+        );
+        bytes memory creationCode = type(AggregatorVaultHook).creationCode;
+        (address expected, bytes32 salt) = HookMiner.find(CREATE2_DEPLOYER, flags, creationCode, constructorArgs);
+
+        (bool ok,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, creationCode, constructorArgs));
+        if (!ok || expected.code.length == 0) revert Create2Failed();
+        hook = AggregatorVaultHook(expected);
     }
 
     /// @notice The deployment itself, with `deployer` as owner of the hook. The reference has no owner;

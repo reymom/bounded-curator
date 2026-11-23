@@ -6,6 +6,7 @@ import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
 import {Deploy} from "../script/Deploy.s.sol";
+import {AggregatorVaultHook} from "../src/AggregatorVaultHook.sol";
 import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
@@ -80,6 +81,49 @@ contract DeployForkTest is TitanFixture {
         assertEq(reading.venuesUsed, 5);
         vm.expectPartialRevert(RecenteringVaultHook.RecenterNotDue.selector);
         vault.recenter();
+    }
+
+    /// @dev The aggregator vault over a block reference of a reference already deployed, on the state
+    /// the next block was built on: its address carries the four permissions, the swap library is
+    /// linked, and the pool starts at the reference's reading.
+    function test_fork_deployAggregator_blockReferenceVaultAndPoolAtTheReference() public {
+        (PropAmmReference priceReference,) = script.deploy(address(script));
+        _applyOverrides(fixture);
+
+        (BlockReference blockReference, AggregatorVaultHook vault) =
+            script.deployAggregator(address(script), priceReference);
+
+        assertEq(
+            uint160(address(vault)) & Hooks.ALL_HOOK_MASK,
+            uint160(
+                Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                    | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+            )
+        );
+        Hooks.Permissions memory permissions = vault.getHookPermissions();
+        assertTrue(permissions.beforeSwap && permissions.beforeSwapReturnDelta);
+        assertEq(address(vault.blockReference()), address(blockReference));
+        assertEq(address(blockReference.priceReference()), address(priceReference));
+        assertEq(vault.owner(), address(script));
+        AggregatorVaultHook.Aggregation memory a = vault.aggregation();
+        assertEq(a.lpShareBps, 1);
+        assertEq(a.legGas, 500_000);
+        assertGe(blockReference.minReadGas(), a.legGas * 64 / 63);
+
+        (bool ok, BlockReference.BlockReading memory reading) = blockReference.stored();
+        assertTrue(ok, "the deployment read the reference");
+        (uint160 sqrtPriceX96, int24 tick,,) = IPoolManager(script.POOL_MANAGER()).getSlot0(vault.poolId());
+        assertEq(sqrtPriceX96, reading.sqrtPriceX96, "the pool starts at the reading");
+        assertGt(tick, vault.tickLower());
+        assertLt(tick, vault.tickUpper());
+        // The linked library answers through the vault.
+        assertEq(vault.maxGas(), 72_000);
+        assertFalse(vault.isLive(), "no liquidity yet");
+    }
+
+    function test_runAggregator_refusesAnythingButALocalChain() public {
+        vm.expectRevert(abi.encodeWithSelector(Deploy.LocalChainOnly.selector, 1));
+        script.runAggregator();
     }
 
     function test_run_refusesAnythingButALocalChain() public {
