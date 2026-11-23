@@ -142,8 +142,8 @@ library AggregatorLib {
     /// @notice Fills what the makers take of an exact-input swap and leaves the rest to the pool.
     /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. What it returns
     /// closes the vault's balance at the PoolManager: the input the makers took, the output they
-    /// paid in less the depositors' share, which is donated here. The PoolManager swaps the input left over against the pool's liquidity, under the
-    /// swapper's price limit.
+    /// paid in less the depositors' share, which is donated here. The PoolManager swaps the input
+    /// left over against the pool's liquidity, under the swapper's price limit.
     /// @param sender The swapper, as the PoolManager names it.
     /// @return specified The input the hook's part took, which the PoolManager takes off the swap.
     /// @return unspecified The output the hook's part owes the swapper, negative: what the makers
@@ -288,8 +288,10 @@ library AggregatorLib {
     }
 
     /// @dev Sells `dust` of the swap's input to every venue of the price reference, each as a leg
-    /// of its own that must pay something. A leg that fails is skipped. Nothing is sold when the
-    /// swap is smaller than the dust for every venue.
+    /// of its own that must pay something. There is no price yet to hold a dust leg to, so the
+    /// most a maker can keep of a swap this way is the dust, and what the legs pay is the
+    /// swapper's. A leg that fails is skipped. Nothing is sold when the swap is smaller than the
+    /// dust for every venue.
     function _wake(Config memory c, Fill memory f, uint256 dust) private {
         address[] memory venues = IReferenceVenues(address(c.blockReference.priceReference())).venues();
         if (dust * venues.length > f.rest) return;
