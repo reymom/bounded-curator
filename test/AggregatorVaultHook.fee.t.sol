@@ -133,9 +133,12 @@ contract AggregatorFeeTest is AggregatorSetup {
         assertEq(delta.amount0(), int256(_bid(1 ether)));
     }
 
-    function test_share_isFixedAtDeploymentAndCapped() public view {
-        assertEq(vault.lpShareBps(), LP_SHARE_BPS);
-        assertEq(vault.MAX_LP_SHARE_BPS(), 2);
+    function test_aggregation_isWhatTheVaultWasDeployedWith() public view {
+        AggregatorVaultHook.Aggregation memory a = vault.aggregation();
+        assertEq(a.lpShareBps, LP_SHARE_BPS);
+        assertEq(a.legGas, LEG_GAS);
+        assertEq(a.dust0, DUST0);
+        assertEq(a.dust1, DUST1);
     }
 
     function _bid(uint256 amountIn) internal view returns (uint256) {

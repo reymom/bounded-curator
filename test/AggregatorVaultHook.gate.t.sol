@@ -285,7 +285,7 @@ contract AggregatorGateTest is AggregatorSetup {
 
     /// @dev Against every split of the swap in fortieths between the pool and the best maker,
     /// priced with the pool's own swap arithmetic and the maker's price less the depositors' share: none pays the swapper more than the split the
-    /// hook chose, within a part in a billion.
+    /// hook chose, within a part in a billion and the rounding of the input.
     function testFuzz_split_noFortiethSplitPaysMore(uint256 tenths, bool zeroForOne, uint256 amountSeed) public {
         // The mid a tenth of a basis point to the side that opens the gate.
         uint256 mid = zeroForOne ? MID - MID / 100_000 : MID + MID / 100_000;
@@ -309,7 +309,9 @@ contract AggregatorGateTest is AggregatorSetup {
 
         BalanceDelta delta = _swap(zeroForOne, amountIn);
         uint256 got = uint256(int256(zeroForOne ? delta.amount1() : delta.amount0()));
-        assertGe(got + got / 1e9 + 1, best);
+        // The pool rounds its input up to a whole unit: two units of the input, at the maker's price.
+        uint256 rounding = zeroForOne ? 2e18 / makers[0].ask() : 2;
+        assertGe(got + got / 1e9 + rounding + 1, best);
     }
 
     //----------------//

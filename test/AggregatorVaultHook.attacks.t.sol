@@ -433,7 +433,10 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
     function _refused(AggregatorVaultHook.Aggregation memory a) internal {
         CuratedVaultHook.Params memory params = _params(blockRef, currency0, currency1);
+        // Mining a salt costs more gas than a test is given for five of them.
+        vm.pauseGasMetering();
         (, bytes32 salt) = _find(FLAGS, abi.encode(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, a));
+        vm.resumeGasMetering();
         vm.expectRevert(AggregatorVaultHook.InvalidAggregation.selector);
         new AggregatorVaultHook{salt: salt}(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, a);
     }

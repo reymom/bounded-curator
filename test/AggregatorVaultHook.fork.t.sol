@@ -176,6 +176,14 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         assertLt(gasThird, gasFirst);
 
         assertEq(reading.mid, FIXTURE_MID, "the fixture's mid");
+
+        // The router-facing views on this state.
+        assertTrue(vault.isLive());
+        uint256 gasBefore = gasleft();
+        uint256 quoted = vault.getIndicativeQuote(poolKey, false, -0.03 ether, "");
+        console2.log("getIndicativeQuote, 0.03 WETH in, gas", gasBefore - gasleft());
+        console2.log("  USDC quoted", quoted);
+        assertApproxEqRel(uint256(int256(third.amount0())), quoted, 1e14);
         assertGe(_valueAt(reading.mid), valueBefore);
         console2.log("  pool price moved", _poolPrice() != price);
     }

@@ -99,11 +99,22 @@ library AggregatorLib {
         int24 tickUpper;
     }
 
+    /// @notice What the vault passes on each call: its PoolManager and block reference, the swap
+    /// path's deployment values packed in one word (`pack`), and where its position is.
+    struct Vault {
+        IPoolManager manager;
+        BlockReference blockReference;
+        uint256 aggregation;
+        int24 tickLower;
+        int24 tickUpper;
+    }
+
     /// @dev A swap as it is being filled.
     /// @param rest Input not yet given to anyone.
     /// @param makerIn Input the makers took. Same for `makerOut`, the output they paid in.
     /// @param open Whether the position may trade: the gate.
     /// @param shareBps The depositors' share charged on this swap: zero with no liquidity in range.
+    /// @param curveOut What the position's part would pay, by the pool's swap arithmetic.
     struct Fill {
         Currency currencyIn;
         Currency currencyOut;
@@ -112,12 +123,18 @@ library AggregatorLib {
         uint256 makerOut;
         bool open;
         uint256 shareBps;
+        uint256 curveOut;
     }
 
     /// @dev Token amounts in a v4 pool fit a signed 128-bit balance change.
     uint256 internal constant MAX_AMOUNT = uint256(uint128(type(int128).max));
     uint256 internal constant BPS = 10_000;
     uint256 internal constant PIPS = 1_000_000;
+    /// @notice A stored reading older than this many blocks makes the hook not live.
+    uint256 internal constant LIVE_BLOCKS = 300;
+    /// @notice What `maxGas` declares: the gas of `getIndicativeQuote` measured on a mainnet fork,
+    /// 47,925, and half as much again.
+    uint32 internal constant QUOTE_GAS = 72_000;
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q192 = 1 << 192;
 
@@ -174,8 +191,15 @@ library AggregatorLib {
     /// @return specified The input the hook's part took, which the PoolManager takes off the swap.
     /// @return unspecified The output the hook's part owes the swapper, negative: what the makers
     /// paid less the depositors' share.
-    function fill(Config memory c, PoolKey calldata key, address sender, SwapParams calldata params)
+    function fill(Vault memory v, PoolKey calldata key, address sender, SwapParams calldata params)
         external
+        returns (int128 specified, int128 unspecified)
+    {
+        return _fill(_config(v), key, sender, params);
+    }
+
+    function _fill(Config memory c, PoolKey calldata key, address sender, SwapParams calldata params)
+        private
         returns (int128 specified, int128 unspecified)
     {
         if (params.amountSpecified >= 0) revert ExactOutputNotSupported();
@@ -217,6 +241,82 @@ library AggregatorLib {
         emit HookSwap(poolId, sender, amount0, amount1, uint24(f.shareBps * 100));
     }
 
+    /// @notice Whether the hook can be expected to fill swaps: the pool has liquidity in range and
+    /// the block reference stored a reading within the last `LIVE_BLOCKS` blocks.
+    /// @dev A coarse signal. A swap still needs a reading of its own block, which the swap itself
+    /// forms when the makers' quotes land for it.
+    function live(Vault memory v, PoolId poolId) external view returns (bool) {
+        Config memory c = _config(v);
+        return c.manager.getLiquidity(poolId) != 0 && _lastReading(c).sqrtPriceX96 != 0;
+    }
+
+    /// @notice A non-binding estimate of what an exact-input swap of the vault's pool pays: the
+    /// position's part by the pool's swap arithmetic, under the gate, and the rest at the mid of
+    /// the last stored reading less the depositors' share.
+    /// @dev A view: it cannot ask the makers, so it prices their part at the mid of a reading that
+    /// may be up to `LIVE_BLOCKS` blocks old. The makers' own quotes are around that mid.
+    /// @return Zero for another pool, a swap that names its output, or no recent reading.
+    function indicativeQuote(
+        Vault memory v,
+        PoolId poolId,
+        PoolKey calldata key,
+        bool zeroForOne,
+        int256 amountSpecified
+    ) external view returns (uint256) {
+        if (PoolId.unwrap(key.toId()) != PoolId.unwrap(poolId) || amountSpecified >= 0) return 0;
+        Config memory c = _config(v);
+        Fill memory f;
+        f.rest = uint256(-amountSpecified);
+        uint256 ref = _lastReading(c).sqrtPriceX96;
+        if (ref == 0 || f.rest > MAX_AMOUNT) return 0;
+        if (c.manager.getLiquidity(poolId) != 0) f.shareBps = c.lpShareBps;
+
+        // The pool price is currency1 per currency0.
+        uint256 makerOut = zeroForOne
+            ? FullMath.mulDiv(FullMath.mulDiv(f.rest, ref, Q96), ref, Q96)
+            : FullMath.mulDiv(FullMath.mulDiv(f.rest, Q96, ref), Q96, ref);
+        SwapParams memory params = SwapParams(
+            zeroForOne, amountSpecified, zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+        );
+        uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, uint160(ref), makerOut);
+        makerOut = FullMath.mulDiv(makerOut, toMaker, f.rest);
+        return f.curveOut + makerOut - makerOut * f.shareBps / BPS;
+    }
+
+    /// @notice The swap path's deployment values in one word: the share in the low 16 bits, then
+    /// 32 bits of leg gas, then 104 bits for each dust amount.
+    /// @dev Reverts when a value does not fit.
+    function pack(uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1) internal pure returns (uint256) {
+        if (lpShareBps >= 1 << 16 || legGas >= 1 << 32 || dust0 >= 1 << 104 || dust1 >= 1 << 104) {
+            revert AmountTooLarge();
+        }
+        return lpShareBps | legGas << 16 | dust0 << 48 | dust1 << 152;
+    }
+
+    /// @notice The values of `pack`, apart again.
+    function unpack(uint256 aggregation)
+        external
+        pure
+        returns (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1)
+    {
+        return (uint16(aggregation), uint32(aggregation >> 16), uint104(aggregation >> 48), uint104(aggregation >> 152));
+    }
+
+    function _config(Vault memory v) private pure returns (Config memory c) {
+        (c.manager, c.blockReference, c.tickLower, c.tickUpper) =
+        (v.manager, v.blockReference, v.tickLower, v.tickUpper);
+        c.lpShareBps = uint16(v.aggregation);
+        c.legGas = uint32(v.aggregation >> 16);
+        c.dust0 = uint104(v.aggregation >> 48);
+        c.dust1 = uint104(v.aggregation >> 152);
+    }
+
+    /// @dev The block reference's last reading, emptied when it is older than `LIVE_BLOCKS`.
+    function _lastReading(Config memory c) private view returns (BlockReference.BlockReading memory reading) {
+        reading = c.blockReference.lastReading();
+        if (reading.blockNumber + LIVE_BLOCKS < block.number) reading.sqrtPriceX96 = 0;
+    }
+
     /// @notice The protocol fee of the pool with `key`'s currencies, fee and tick spacing and no
     /// hook, as the PoolManager holds it: the two directions packed, each in hundredths of a
     /// basis point. Zero for any key but the vault's pool, `poolId`.
@@ -240,7 +340,7 @@ library AggregatorLib {
     function _curvePart(
         Config memory c,
         PoolId poolId,
-        SwapParams calldata params,
+        SwapParams memory params,
         Fill memory f,
         uint160 refSqrtPriceX96,
         uint256 makerOut
@@ -274,9 +374,10 @@ library AggregatorLib {
             if (end > limit) end = limit;
             if (end <= start) return 0;
         }
-        (, uint256 amountIn,, uint256 feeAmount) =
-            SwapMath.computeSwapStep(start, end, liquidity, -int256(f.rest), swapFee);
-        return amountIn + feeAmount;
+        uint256 amountIn;
+        (, amountIn, f.curveOut, makerOut) = SwapMath.computeSwapStep(start, end, liquidity, -int256(f.rest), swapFee);
+        // `makerOut` holds the step's fee here.
+        return amountIn + makerOut;
     }
 
     /// @dev The pool's price and the fee the PoolManager's swap charges on the input: the pool's,

@@ -31,9 +31,13 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// pushed price and the reference, which is what that rule guards against. The other checks stand:
 /// a reading of this block, the rate limit, the drift.
 ///
-/// Depositors are paid `lpShareBps` of what the makers pay, donated to the position in the swap.
+/// Depositors are paid a fixed share of what the makers pay, at most 2 basis points, donated to the position in the swap.
 ///
-/// Only swaps of an exact input are filled. A swap that names its output reverts.
+/// Only swaps of an exact input are filled. A swap that names its output reverts, and
+/// `getIndicativeQuote` returns zero for it.
+///
+/// For routers it has the four views of Uniswap's URC-4 (`IALFHook`): `isLive`,
+/// `getIndicativeQuote`, `maxGas` and `swapToPrice`, which is not supported and returns zeros.
 ///
 /// `getProtocolFee` opts the pool into Uniswap's protocol fee at the rate of the pool with the
 /// same currencies, fee and tick spacing and no hook. The PoolManager charges the protocol fee it
@@ -46,10 +50,12 @@ import {AggregatorLib} from "./libraries/AggregatorLib.sol";
 /// is held for the whole of `beforeSwap`: a maker called during a swap cannot deposit, withdraw,
 /// rebalance, recentre or swap this pool.
 contract AggregatorVaultHook is RecenteringVaultHook {
-    /// @notice What the swap path is deployed with.
-    /// @param lpShareBps See `lpShareBps`.
-    /// @param legGas See `legGas`.
-    /// @param dust0 See `dust0`. Same for `dust1`.
+    /// @notice What the swap path is deployed with. Nobody can change it.
+    /// @param lpShareBps The depositors' share of what the makers pay in a swap, in basis points:
+    /// 2 at most. It is taken from the swapper's output and donated to the vault's position.
+    /// @param legGas Gas given to each maker leg, so a maker that burns gas cannot take the swap's.
+    /// @param dust0 What the first swap of a block sells to each maker before the reference is
+    /// read, when the swap sells currency0. Same for `dust1` and currency1.
     struct Aggregation {
         uint256 lpShareBps;
         uint256 legGas;
@@ -57,20 +63,11 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         uint256 dust1;
     }
 
-    /// @notice The most `lpShareBps` can be.
-    uint256 public constant MAX_LP_SHARE_BPS = 2;
+    /// @dev The most `lpShareBps` can be.
+    uint256 internal constant MAX_LP_SHARE_BPS = 2;
 
-    /// @notice The depositors' share of what the makers pay in a swap, in basis points, fixed at
-    /// deployment. It is taken from the swapper's output and donated to the vault's position.
-    uint256 public immutable lpShareBps;
-    /// @notice Gas given to each maker leg, fixed at deployment, so a maker that burns gas cannot
-    /// take the swap's.
-    uint256 public immutable legGas;
-    /// @notice What the first swap of a block sells to each maker before the reference is read,
-    /// when the swap sells currency0. Fixed at deployment.
-    uint256 public immutable dust0;
-    /// @notice The same, when the swap sells currency1.
-    uint256 public immutable dust1;
+    /// @dev The four values of `Aggregation`, packed by `AggregatorLib.pack`.
+    uint256 internal immutable _aggregation;
 
     error InvalidAggregation();
 
@@ -84,7 +81,12 @@ contract AggregatorVaultHook is RecenteringVaultHook {
             a.lpShareBps > MAX_LP_SHARE_BPS || a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0
                 || blockReference.minReadGas() < a.legGas * 64 / 63
         ) revert InvalidAggregation();
-        (lpShareBps, legGas, dust0, dust1) = (a.lpShareBps, a.legGas, a.dust0, a.dust1);
+        _aggregation = AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1);
+    }
+
+    /// @notice What the swap path was deployed with.
+    function aggregation() external view returns (Aggregation memory a) {
+        (a.lpShareBps, a.legGas, a.dust0, a.dust1) = AggregatorLib.unpack(_aggregation);
     }
 
     //-------------------//
@@ -132,21 +134,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         nonReentrant
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        (int128 specified, int128 unspecified) = AggregatorLib.fill(
-            AggregatorLib.Config({
-                manager: poolManager,
-                blockReference: blockReference,
-                lpShareBps: lpShareBps,
-                legGas: legGas,
-                dust0: dust0,
-                dust1: dust1,
-                tickLower: _position.tickLower,
-                tickUpper: _position.tickUpper
-            }),
-            key,
-            sender,
-            params
-        );
+        (int128 specified, int128 unspecified) = AggregatorLib.fill(_config(), key, sender, params);
         return (this.beforeSwap.selector, toBeforeSwapDelta(specified, unspecified), 0);
     }
 
@@ -170,5 +158,45 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// for any other pool.
     function getProtocolFee(PoolKey calldata key) external view returns (uint24) {
         return AggregatorLib.hooklessProtocolFee(poolManager, poolId, key);
+    }
+
+    //----------------------//
+    // For routers (URC-4)  //
+    //----------------------//
+
+    /// @notice Whether the pool has liquidity in range and the block reference stored a reading
+    /// within the last 300 blocks. A coarse signal: a swap needs a reading of its own block.
+    function isLive() external view returns (bool) {
+        return AggregatorLib.live(_config(), poolId);
+    }
+
+    /// @notice A non-binding estimate of what an exact-input swap pays, from the last stored
+    /// reading, which may be up to 300 blocks old, and the pool's own arithmetic. Zero for a swap
+    /// that names its output, which this hook does not fill, for another pool and without a
+    /// recent reading. See `AggregatorLib.indicativeQuote`.
+    function getIndicativeQuote(PoolKey calldata key, bool zeroForOne, int256 amountSpecified, bytes calldata)
+        external
+        view
+        returns (uint256)
+    {
+        return AggregatorLib.indicativeQuote(_config(), poolId, key, zeroForOne, amountSpecified);
+    }
+
+    /// @notice The gas `getIndicativeQuote` is declared to use: measured, and half as much again.
+    function maxGas() external pure returns (uint32) {
+        return AggregatorLib.QUOTE_GAS;
+    }
+
+    /// @notice Not supported: zero and zero, as the interface allows.
+    function swapToPrice(PoolKey calldata, bool, int256, uint160, bytes calldata)
+        external
+        pure
+        returns (uint256, uint256)
+    {
+        return (0, 0);
+    }
+
+    function _config() internal view returns (AggregatorLib.Vault memory) {
+        return AggregatorLib.Vault(poolManager, blockReference, _aggregation, _position.tickLower, _position.tickUpper);
     }
 }

@@ -254,6 +254,16 @@ contract BlockReference is IPriceReference, MakerWake {
         return _stored();
     }
 
+    /// @notice The last reading stored, with the block it was taken in: this block's or an earlier
+    /// one's. Empty when there has been none.
+    /// @dev Not a price for the block being executed unless `blockNumber` says so. It is for views
+    /// that state how old their price is; nothing that moves funds reads it.
+    function lastReading() external view returns (BlockReading memory) {
+        Stored storage stored_ = _last;
+        return
+            BlockReading(stored_.blockNumber, stored_.mid, stored_.sqrtPriceX96, stored_.venuesUsed, stored_.wokenMask);
+    }
+
     /// @inheritdoc IPriceReference
     /// @dev `read`, in the reference's types: the stored reading of this block, or else a plain read
     /// of the reference, stored when it forms. When it does not, `reading` is what the reference said.
