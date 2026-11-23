@@ -95,7 +95,7 @@ contract Deploy is Script {
         bool atReference;
         if (sqrtPriceX96 == 0) {
             BlockReference.BlockReading memory reading;
-            (atReference, reading) = blockReference.read();
+            (atReference, reading) = _readInSimulation(blockReference);
             sqrtPriceX96 = reading.sqrtPriceX96;
         }
         if (sqrtPriceX96 == 0) (sqrtPriceX96,,,,,,) = IUniswapV3Slot0(UNISWAP_V3_USDC_WETH_005).slot0();
@@ -114,6 +114,23 @@ contract Deploy is Script {
         console2.logInt(centre);
         console2.logInt(centre - halfWidth);
         console2.logInt(centre + halfWidth);
+    }
+
+    /// @dev A read that may store needs `minReadGas` left, which is more than the gas a broadcast
+    /// transaction takes from its simulation, where the makers are stale and the read ends early:
+    /// sent, it reverts `ReadGasTooLow` and stops the script after the contracts are deployed. So
+    /// the read is made in the simulation only, outside the broadcast, and costs nothing.
+    function _readInSimulation(BlockReference blockReference)
+        internal
+        returns (bool ok, BlockReference.BlockReading memory reading)
+    {
+        bool broadcasting = true;
+        try vm.stopBroadcast() {}
+        catch {
+            broadcasting = false;
+        }
+        (ok, reading) = blockReference.read();
+        if (broadcasting) vm.startBroadcast(msg.sender);
     }
 
     /// @dev The aggregator vault's address carries the vault's two permissions, `beforeSwap` and
