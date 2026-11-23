@@ -157,6 +157,8 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
             _measured("first swap of the block, 0.03 WETH in, gas", false, 0.03 ether);
         (bool ok, BlockReference.BlockReading memory reading) = blockRef.stored();
         assertTrue(ok, "the reading formed inside the swap");
+        assertTrue(reading.woken, "after a dust sale to each of the five makers");
+        assertEq(reading.wokenMask, 31);
         assertGe(reading.venuesUsed, 3);
         console2.log("  reading mid", reading.mid);
         console2.log("  venues behind it", reading.venuesUsed);
