@@ -154,6 +154,9 @@ contract BlockReference is IPriceReference, MakerWake {
     error ReadGasTooLow(uint256 gasLeft, uint256 minReadGas);
     /// @notice `tokenIn` is neither the base nor the quote token.
     error InvalidPair();
+    /// @notice The gas floor of a read that stores is less than one sale of a wake, or two quotes of
+    /// every venue of the reference, each with the 64th a call keeps back.
+    error ReadGasFloorTooLow(uint256 minReadGas, uint256 required);
 
     /// @dev Held across every call out: to the reference, its venues and the makers of a wake.
     modifier nonReentrant() {
@@ -172,10 +175,10 @@ contract BlockReference is IPriceReference, MakerWake {
         }
     }
 
-    /// @param minReadGas_ For a `PropAmmReference`, at least two quote calls per venue at its
-    /// `venueGasLimit`, each with the 64th a call keeps back, plus the reference's own work. At
-    /// least the gas of one sale of a wake and the 64th a call keeps back, so that a read that
-    /// stores follows sales that each had their full allowance.
+    /// @param minReadGas_ At least two quote calls per venue the reference lists at its
+    /// `venueGasLimit`, each with the 64th a call keeps back, and at least the gas of one sale of a
+    /// wake and the 64th a call keeps back, so that a read that stores follows sales that each had
+    /// their full allowance. The constructor refuses less; the reference's own work comes on top.
     /// @param minWakeBase_ See `minWakeBase`.
     /// @param minWakeQuote_ See `minWakeQuote`.
     /// @param poolManager_ See `poolManager`.
@@ -195,6 +198,10 @@ contract BlockReference is IPriceReference, MakerWake {
         _baseIsToken0 = base < quote;
         (uint16 maxDeviationBps_,, uint32 venueGasLimit_) = IReferenceConfig(address(priceReference_)).config();
         (maxDeviationBps, venueGasLimit) = (maxDeviationBps_, venueGasLimit_);
+        uint256 required = WAKE_GAS * 64 / 63;
+        uint256 forQuotes = _referenceVenues().length * 2 * venueGasLimit_ * 64 / 63;
+        if (forQuotes > required) required = forQuotes;
+        if (minReadGas_ < required) revert ReadGasFloorTooLow(minReadGas_, required);
     }
 
     //----------//

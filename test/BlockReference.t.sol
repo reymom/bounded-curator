@@ -234,6 +234,34 @@ contract BlockReferenceTest is Test {
         _assertReading(again, MID, 7);
     }
 
+    //---------------//
+    // Constructor   //
+    //---------------//
+
+    /// @dev A read that stores must start with the gas of one sale of a wake and of two quotes of
+    /// every venue the reference lists, each with the 64th a call keeps back: below that a read
+    /// sent with little gas could store what fewer makers said.
+    function test_constructor_refusesAReadFloorBelowOneSaleAndTheVenuesQuotes() public {
+        vm.expectPartialRevert(BlockReference.ReadGasFloorTooLow.selector);
+        this.deployWithFloor(ref, 0);
+        vm.expectPartialRevert(BlockReference.ReadGasFloorTooLow.selector);
+        this.deployWithFloor(ref, uint256(500_000) * 64 / 63 - 1);
+        this.deployWithFloor(ref, uint256(500_000) * 64 / 63);
+
+        // Five venues quoting at 300,000 gas, two quotes each.
+        (address[] memory list,) = _makers(5);
+        PropAmmReference five =
+            new PropAmmReference(address(weth), address(usdc), 1 ether, list, PropAmmReference.Config(50, 3, 300_000));
+        uint256 floor = uint256(5) * 2 * 300_000 * 64 / 63;
+        vm.expectPartialRevert(BlockReference.ReadGasFloorTooLow.selector);
+        this.deployWithFloor(five, floor - 1);
+        this.deployWithFloor(five, floor + 1);
+    }
+
+    function deployWithFloor(IPriceReference priceRef, uint256 minReadGas) external {
+        new BlockReference(priceRef, minReadGas, MIN_WAKE_BASE, MIN_WAKE_QUOTE, IPoolManager(address(0)));
+    }
+
     //----------------------//
     // Woken readings       //
     //----------------------//
@@ -553,7 +581,10 @@ contract BlockReferenceTest is Test {
         }
         PropAmmReference propRef =
             new PropAmmReference(address(weth), address(usdc), 1 ether, list, PropAmmReference.Config(50, 3, 300_000));
-        over = new BlockReference(propRef, READ_GAS, MIN_WAKE_BASE, MIN_WAKE_QUOTE, IPoolManager(address(0)));
+        // Two quotes of each venue at 300,000 gas, the 64th a call keeps back, and room.
+        over = new BlockReference(
+            propRef, n * 2 * 300_000 * 64 / 63 + 200_000, MIN_WAKE_BASE, MIN_WAKE_QUOTE, IPoolManager(address(0))
+        );
     }
 
     function _calls(MockVenue[] memory venues) internal view returns (uint256 total) {
@@ -729,8 +760,9 @@ contract BlockReferenceTest is Test {
 
     function test_readWithQuote_belowTheGasFloor_reverts_aStoredReadingDoesNot() public {
         (BlockReference over,) = _overVenues(3);
+        uint256 floor = over.minReadGas();
         vm.expectPartialRevert(BlockReference.ReadGasTooLow.selector);
-        over.readWithQuote{gas: READ_GAS - 1}(address(weth), 1 ether);
+        over.readWithQuote{gas: floor - 1}(address(weth), 1 ether);
 
         over.readWithQuote(address(weth), 1 ether);
         (bool ok,, IPriceReference.Quote memory best,) = over.readWithQuote{gas: 200_000}(address(weth), 1 ether);

@@ -36,7 +36,8 @@ abstract contract AggregatorSetup is VaultSetup {
     uint32 internal constant VENUE_GAS = 300_000;
     uint256 internal constant LP_SHARE_BPS = 1;
     uint256 internal constant LEG_GAS = 500_000;
-    uint256 internal constant READ_GAS = 1_000_000;
+    // Two quotes of each of the four makers at VENUE_GAS, the 64th a call keeps back, and room.
+    uint256 internal constant READ_GAS = 3_000_000;
     int24 internal constant RECENTER_HALF_WIDTH = 300;
     int24 internal constant RECENTER_MIN_DRIFT = 0;
     // How far the pool's tick may be from the reading's before a recentre is due on that alone.
