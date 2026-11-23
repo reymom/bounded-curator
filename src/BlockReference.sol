@@ -362,6 +362,13 @@ contract BlockReference is IPriceReference, MakerWake {
         );
     }
 
+    /// @notice The best bid and the best ask of the last stored reading, as the reference returned
+    /// them (quote per base, 1e18 scale), of the block `lastReading` names. Zero when there has
+    /// been none. Like `lastReading` it is for views, not for anything that moves funds.
+    function lastBook() external view returns (uint256 bestBid, uint256 bestAsk) {
+        return (_last.bestBid, _last.bestAsk);
+    }
+
     /// @inheritdoc IPriceReference
     /// @dev `read`, in the reference's types: the stored reading of this block, or else a plain read
     /// of the reference, stored when it forms. When it does not, `reading` is what the reference said.

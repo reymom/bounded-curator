@@ -58,22 +58,55 @@ contract AggregatorViewsTest is AggregatorSetup {
     // getIndicativeQuote  //
     //---------------------//
 
-    /// @dev The estimate is the mid of the last stored reading less the depositors' share. The
-    /// swap pays the best maker's price less the share: a fifth of a basis point under it here.
-    function test_getIndicativeQuote_isTheMidLessTheShare_closeToWhatTheSwapPays() public {
+    /// @dev The estimate is the best maker's bid, or its ask for the other token, in the last stored
+    /// reading, less the depositors' share. The swap pays the best maker's price less the share.
+    function test_getIndicativeQuote_isTheBestMakersPriceLessTheShare_theSwapPaysIt() public {
         _readFirst();
-        (, BlockReference.BlockReading memory reading) = blockRef.stored();
+        (uint256 bestBid, uint256 bestAsk) = blockRef.lastBook();
 
         uint256 quoted = _quote(poolKey, false, -1 ether);
-        assertApproxEqAbs(quoted, _net(1 ether * reading.mid / 1e18), 2);
+        assertApproxEqAbs(quoted, _net(1 ether * bestBid / 1e18), 2);
         BalanceDelta delta = _swap(false, 1 ether);
-        assertApproxEqRel(uint256(int256(delta.amount0())), quoted, 0.3e14);
-        assertLe(uint256(int256(delta.amount0())), quoted);
+        assertApproxEqAbs(uint256(int256(delta.amount0())), quoted, 2);
 
         quoted = _quote(poolKey, true, -1_800e6);
-        assertApproxEqRel(quoted, _net(1_800e6 * 1e18 / reading.mid), 1e9);
+        assertApproxEqRel(quoted, _net(1_800e6 * 1e18 / bestAsk), 1e9);
         delta = _swap(true, 1_800e6);
-        assertApproxEqRel(uint256(int256(delta.amount1())), quoted, 0.3e14);
+        assertApproxEqRel(uint256(int256(delta.amount1())), quoted, 1e9);
+    }
+
+    /// @dev The makers are 8 bps wide and the pool is on the wrong side of the mid for the position
+    /// to trade: the swap goes to the best maker at its bid. The estimate is no more than that.
+    function test_getIndicativeQuote_isNotAboveWhatTheBestMakerPays() public {
+        uint256 mid = MID - MID / 1_000;
+        for (uint256 i; i < MAKERS; ++i) {
+            uint256 half = mid * (80 + i) / 100_000;
+            makers[i].setPrices(mid - half, mid + half);
+        }
+        _readFirst();
+
+        uint256 quotedSelling1 = _quote(poolKey, false, -1 ether);
+        BalanceDelta delta = _swap(false, 1 ether);
+        assertLe(quotedSelling1, uint256(int256(delta.amount0())) * 10_001 / 10_000);
+        assertApproxEqRel(quotedSelling1, uint256(int256(delta.amount0())), 1e12);
+
+        // The other way, with the pool above the mid on this side.
+        vm.roll(block.number + 1);
+        mid = MID + MID / 1_000;
+        for (uint256 i; i < MAKERS; ++i) {
+            uint256 half = mid * (80 + i) / 100_000;
+            makers[i].setPrices(mid - half, mid + half);
+        }
+        _readFirst();
+        uint256 quotedSelling0 = _quote(poolKey, true, -1_800e6);
+        delta = _swap(true, 1_800e6);
+        assertLe(quotedSelling0, uint256(int256(delta.amount1())) * 10_001 / 10_000);
+    }
+
+    /// @dev An amount the negation of which does not fit is one no pool holds: zero, not a panic.
+    function test_getIndicativeQuote_theMostNegativeAmountIsZero() public {
+        _readFirst();
+        assertEq(_quote(poolKey, false, type(int256).min), 0);
     }
 
     /// @dev A block later nothing has read the reference: the estimate still stands on the last reading.
@@ -86,14 +119,14 @@ contract AggregatorViewsTest is AggregatorSetup {
         assertEq(_quote(poolKey, false, -1 ether), 0);
     }
 
-    /// @dev With no liquidity in range no share is taken, and the estimate is the mid.
-    function test_getIndicativeQuote_noLiquidityInRange_isTheMid() public {
+    /// @dev With no liquidity in range no share is taken, and the estimate is the best bid.
+    function test_getIndicativeQuote_noLiquidityInRange_isTheBestBid() public {
         vm.pauseGasMetering();
         _deployAggregator();
         vm.resumeGasMetering();
         _readFirst();
-        (, BlockReference.BlockReading memory reading) = blockRef.stored();
-        assertApproxEqAbs(_quote(poolKey, false, -1 ether), 1 ether * reading.mid / 1e18, 2);
+        (uint256 bestBid,) = blockRef.lastBook();
+        assertApproxEqAbs(_quote(poolKey, false, -1 ether), 1 ether * bestBid / 1e18, 2);
     }
 
     function test_getIndicativeQuote_isZeroForWhatTheHookDoesNotFill() public {

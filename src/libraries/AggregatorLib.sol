@@ -252,10 +252,12 @@ library AggregatorLib {
     }
 
     /// @notice A non-binding estimate of what an exact-input swap of the vault's pool pays: the
-    /// position's part by the pool's swap arithmetic, under the gate, and the rest at the mid of
-    /// the last stored reading less the depositors' share.
-    /// @dev A view: it cannot ask the makers, so it prices their part at the mid of a reading that
-    /// may be up to `LIVE_BLOCKS` blocks old. The makers' own quotes are around that mid.
+    /// position's part by the pool's swap arithmetic, under the gate, and the rest at the best
+    /// maker's price in the last stored reading less the depositors' share.
+    /// @dev A view: it cannot ask the makers, so it prices their part at the best bid or ask of a
+    /// reading that may be up to `LIVE_BLOCKS` blocks old, which is what the best maker pays for the
+    /// reference's own size. A maker pays no more than that, so the estimate is not the mid, which
+    /// is more.
     /// @return Zero for another pool, a swap that names its output, or no recent reading.
     function indicativeQuote(
         Vault memory v,
@@ -264,27 +266,48 @@ library AggregatorLib {
         bool zeroForOne,
         int256 amountSpecified
     ) external view returns (uint256) {
-        if (PoolId.unwrap(key.toId()) != PoolId.unwrap(poolId) || amountSpecified >= 0) return 0;
+        // The most negative amount cannot be negated, and no pool holds it.
+        if (
+            PoolId.unwrap(key.toId()) != PoolId.unwrap(poolId) || amountSpecified >= 0
+                || amountSpecified < -int256(MAX_AMOUNT)
+        ) return 0;
         Config memory c = _config(v);
         Fill memory f;
         f.rest = uint256(-amountSpecified);
-        uint256 ref = _lastReading(c).sqrtPriceX96;
+        BlockReference.BlockReading memory reading = _lastReading(c);
+        uint256 ref = reading.sqrtPriceX96;
         if (ref == 0 || f.rest > MAX_AMOUNT) return 0;
         if (c.manager.getLiquidity(poolId) != 0) f.shareBps = c.lpShareBps;
 
-        // The pool price is currency1 per currency0.
-        uint256 makerOut = zeroForOne
-            ? FullMath.mulDiv(FullMath.mulDiv(f.rest, ref, Q96), ref, Q96)
-            : FullMath.mulDiv(FullMath.mulDiv(f.rest, Q96, ref), Q96, ref);
+        uint256 makerOut = _makerEstimate(c, zeroForOne ? key.currency0 : key.currency1, zeroForOne, f.rest, ref);
         SwapParams memory params = SwapParams(
             zeroForOne, amountSpecified, zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
         );
         // The first swap of a block wakes the makers, so the position may trade on the reading it forms.
-        BlockReference.BlockReading memory reading;
-        (reading.sqrtPriceX96, reading.woken) = (uint160(ref), true);
+        reading.woken = true;
         uint256 toMaker = f.rest - _curvePart(c, poolId, params, f, reading, makerOut);
         makerOut = FullMath.mulDiv(makerOut, toMaker, f.rest);
         return f.curveOut + makerOut - makerOut * f.shareBps / BPS;
+    }
+
+    /// @dev What the best maker pays for `amountIn` of `currencyIn` at the last stored reading: its
+    /// bid for the base token, or the base token it gives for the quote token at its ask. The
+    /// reading's mid, as a pool price, stands in for a price the reference did not give.
+    function _makerEstimate(Config memory c, Currency currencyIn, bool zeroForOne, uint256 amountIn, uint256 ref)
+        private
+        view
+        returns (uint256)
+    {
+        (uint256 bestBid, uint256 bestAsk) = c.blockReference.lastBook();
+        if (Currency.unwrap(currencyIn) == c.blockReference.base()) {
+            if (bestBid != 0) return FullMath.mulDiv(amountIn, bestBid, 1e18);
+        } else if (bestAsk != 0) {
+            return FullMath.mulDiv(amountIn, 1e18, bestAsk);
+        }
+        // The pool price is currency1 per currency0.
+        return zeroForOne
+            ? FullMath.mulDiv(FullMath.mulDiv(amountIn, ref, Q96), ref, Q96)
+            : FullMath.mulDiv(FullMath.mulDiv(amountIn, Q96, ref), Q96, ref);
     }
 
     /// @notice The swap path's deployment values in one word: the share in the low 16 bits, then
