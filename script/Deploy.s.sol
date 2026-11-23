@@ -78,7 +78,9 @@ contract Deploy is Script {
     /// needs the makers' quotes of the block; otherwise at Uniswap v3's price, unless
     /// `INIT_SQRT_PRICE_X96` gives one. The first recentre moves it to the reference either way.
     /// The swap path's values: `LP_SHARE_BPS` (default 1), `LEG_GAS` (500,000), `DUST_USDC`
-    /// (0.1 USDC) and `DUST_WETH` (0.00005 WETH) sold to each maker by the first swap of a block.
+    /// (0.1 USDC) and `DUST_WETH` (0.00005 WETH) sold to each maker by the first swap of a block,
+    /// and `RECENTER_POOL_BOUND` (default the recentre's drift): the ticks between the pool's price
+    /// and the reading beyond which a recentre is due on that alone.
     function deployAggregator(address deployer, PropAmmReference priceReference)
         public
         returns (BlockReference blockReference, AggregatorVaultHook hook)
@@ -121,15 +123,17 @@ contract Deploy is Script {
         returns (AggregatorVaultHook hook)
     {
         int24 recenterHalfWidth = int24(int256(vm.envOr("RECENTER_HALF_WIDTH", uint256(int256(halfWidth)))));
+        uint256 minDrift = vm.envOr("RECENTER_MIN_DRIFT", uint256(int256(recenterHalfWidth / 2)));
         bytes memory constructorArgs = abi.encode(
             params,
             recenterHalfWidth,
-            int24(int256(vm.envOr("RECENTER_MIN_DRIFT", uint256(int256(recenterHalfWidth / 2))))),
+            int24(int256(minDrift)),
             AggregatorVaultHook.Aggregation({
                 lpShareBps: vm.envOr("LP_SHARE_BPS", uint256(1)),
                 legGas: vm.envOr("LEG_GAS", uint256(500_000)),
                 dust0: vm.envOr("DUST_USDC", uint256(0.1e6)),
-                dust1: vm.envOr("DUST_WETH", uint256(0.00005 ether))
+                dust1: vm.envOr("DUST_WETH", uint256(0.00005 ether)),
+                recenterPoolBound: vm.envOr("RECENTER_POOL_BOUND", minDrift)
             })
         );
         uint160 flags = uint160(

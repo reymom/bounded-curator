@@ -71,8 +71,9 @@ interface IMakerLeg {
 ///   elsewhere, settles its payment in its own name or touches the vault's other balance fails
 ///   its leg.
 /// - A maker's part must pay, on average, no worse than the swapper's price limit.
-/// - When no maker fills its part: with the gate open the part stays with the pool, under the
-///   swapper's price limit; with the gate shut the swap reverts `NoMakerFill`.
+/// - The position's part is only what its range holds up to the price where it stops paying more
+///   than the makers. When no maker fills the rest, the swap reverts `NoMakerFill`, with the gate
+///   open or shut: the PoolManager's own swap is never given input the range cannot take.
 /// - A leg pays the maker from the PoolManager's balance of the input currency, before the
 ///   swapper pays in. A leg larger than that balance fails like any other.
 /// @dev Deployed once and called by the vault through delegatecall (its external functions), which
@@ -284,31 +285,43 @@ library AggregatorLib {
     }
 
     /// @notice The swap path's deployment values in one word: the share in the low 16 bits, then
-    /// 32 bits of leg gas, then 104 bits for each dust amount.
+    /// 24 bits of leg gas, 88 bits for each dust amount and 24 bits for the recentre's pool bound.
+    /// The top 16 bits are free.
     /// @dev Reverts when a value does not fit.
-    function pack(uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1) internal pure returns (uint256) {
-        if (lpShareBps >= 1 << 16 || legGas >= 1 << 32 || dust0 >= 1 << 104 || dust1 >= 1 << 104) {
+    function pack(uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound)
+        internal
+        pure
+        returns (uint256)
+    {
+        if (lpShareBps >= 1 << 16 || legGas >= 1 << 24 || dust0 >= 1 << 88 || dust1 >= 1 << 88 || poolBound >= 1 << 24)
+        {
             revert AmountTooLarge();
         }
-        return lpShareBps | legGas << 16 | dust0 << 48 | dust1 << 152;
+        return lpShareBps | legGas << 16 | dust0 << 40 | dust1 << 128 | poolBound << 216;
     }
 
     /// @notice The values of `pack`, apart again.
     function unpack(uint256 aggregation)
         external
         pure
-        returns (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1)
+        returns (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound)
     {
-        return (uint16(aggregation), uint32(aggregation >> 16), uint104(aggregation >> 48), uint104(aggregation >> 152));
+        return (
+            uint16(aggregation),
+            uint24(aggregation >> 16),
+            uint88(aggregation >> 40),
+            uint88(aggregation >> 128),
+            uint24(aggregation >> 216)
+        );
     }
 
     function _config(Vault memory v) private pure returns (Config memory c) {
         (c.manager, c.blockReference, c.tickLower, c.tickUpper) =
         (v.manager, v.blockReference, v.tickLower, v.tickUpper);
         c.lpShareBps = uint16(v.aggregation);
-        c.legGas = uint32(v.aggregation >> 16);
-        c.dust0 = uint104(v.aggregation >> 48);
-        c.dust1 = uint104(v.aggregation >> 152);
+        c.legGas = uint24(v.aggregation >> 16);
+        c.dust0 = uint88(v.aggregation >> 40);
+        c.dust1 = uint88(v.aggregation >> 128);
     }
 
     /// @dev The block reference's last reading, emptied when it is older than `LIVE_BLOCKS`.
@@ -437,8 +450,9 @@ library AggregatorLib {
 
     /// @dev Gives `amountIn` of the swap to the first of the three best quoting venues that fills
     /// it, each for no less than its own quote for that part and never for less than `floor`.
-    /// When none fills and the gate is shut, the swap reverts; when the gate is open, the part
-    /// stays with the pool.
+    /// When none fills, the swap reverts: what the makers do not take and the position's range
+    /// cannot hold is not left to the PoolManager's own swap, which would move the pool's price
+    /// through empty ticks to the swapper's limit.
     function _makerPart(
         Config memory c,
         Fill memory f,
@@ -464,7 +478,7 @@ library AggregatorLib {
                 return;
             } catch {}
         }
-        if (!f.open) revert NoMakerFill();
+        revert NoMakerFill();
     }
 
     /// @dev The least a maker must pay for `amountIn` so that what the swapper receives, after the

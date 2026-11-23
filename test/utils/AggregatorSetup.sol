@@ -9,6 +9,7 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
@@ -38,6 +39,8 @@ abstract contract AggregatorSetup is VaultSetup {
     uint256 internal constant READ_GAS = 1_000_000;
     int24 internal constant RECENTER_HALF_WIDTH = 300;
     int24 internal constant RECENTER_MIN_DRIFT = 0;
+    // How far the pool's tick may be from the reading's before a recentre is due on that alone.
+    int24 internal constant RECENTER_POOL_BOUND = 100;
     // What the first swap of a block sells to each maker: 0.18 "USDC" or 0.0001 "WETH".
     uint256 internal constant DUST0 = 0.18e6;
     uint256 internal constant DUST1 = 0.0001 ether;
@@ -124,7 +127,13 @@ abstract contract AggregatorSetup is VaultSetup {
     }
 
     function _aggregation() internal pure virtual returns (AggregatorVaultHook.Aggregation memory) {
-        return AggregatorVaultHook.Aggregation({lpShareBps: LP_SHARE_BPS, legGas: LEG_GAS, dust0: DUST0, dust1: DUST1});
+        return AggregatorVaultHook.Aggregation({
+            lpShareBps: LP_SHARE_BPS,
+            legGas: LEG_GAS,
+            dust0: DUST0,
+            dust1: DUST1,
+            recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND))
+        });
     }
 
     //----------//
@@ -178,6 +187,21 @@ abstract contract AggregatorSetup is VaultSetup {
 
     function _poolPrice() internal view returns (uint160 sqrtPriceX96) {
         (sqrtPriceX96,,,) = manager.getSlot0(poolKey.toId());
+    }
+
+    /// @dev Puts the pool's price at `sqrtPriceX96`, as if swaps had left it there: the price and its
+    /// tick in the PoolManager's slot0, nothing else.
+    function _setPoolPrice(uint160 sqrtPriceX96) internal {
+        bytes32 slot = keccak256(abi.encodePacked(PoolId.unwrap(poolKey.toId()), uint256(6)));
+        uint256 packed = uint256(vm.load(address(manager), slot));
+        uint256 tick = uint256(uint24(TickMath.getTickAtSqrtPrice(sqrtPriceX96)));
+        packed = (packed >> 184 << 184) | (tick << 160) | uint256(sqrtPriceX96);
+        vm.store(address(manager), slot, bytes32(packed));
+        // The active liquidity is the position's only while the price is in its range.
+        int24 tick_ = TickMath.getTickAtSqrtPrice(sqrtPriceX96);
+        if (tick_ < vault.tickLower() || tick_ >= vault.tickUpper()) {
+            vm.store(address(manager), bytes32(uint256(slot) + 3), bytes32(0));
+        }
     }
 
     function _swapsOf(uint256 from, uint256 to) internal view returns (uint256 total) {

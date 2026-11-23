@@ -104,10 +104,13 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
 
     /// @dev 0.0005 WETH or 1 USDC to each maker, the size the wake probe sold.
     function _aggregation() internal pure override returns (AggregatorVaultHook.Aggregation memory) {
-        return
-            AggregatorVaultHook.Aggregation({
-                lpShareBps: LP_SHARE_BPS, legGas: LEG_GAS, dust0: 1e6, dust1: 0.0005 ether
-            });
+        return AggregatorVaultHook.Aggregation({
+            lpShareBps: LP_SHARE_BPS,
+            legGas: LEG_GAS,
+            dust0: 1e6,
+            dust1: 0.0005 ether,
+            recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND))
+        });
     }
 
     /// @dev How many times the PoolManager paid each venue `token` in the recorded logs: its legs
@@ -188,22 +191,22 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         console2.log("  pool price moved", _poolPrice() != price);
     }
 
-    /// @dev A sale far larger than the makers quote, with a price limit 3% away, leaves the pool's
-    /// price at that limit. In the same block anyone recentres: the empty pool's price is set to
-    /// the block's reading and the range is placed around it.
+    /// @dev The pool's price is 3% from the reading, as swaps of the position can leave it. In the
+    /// same block anyone recentres: the empty pool's price is set to the block's reading and the
+    /// range is placed around it.
     function test_fork_recenter_resetsThePushedPoolToTheReading() public {
         _recenterAfterASaleTo(vault.referenceSqrtPriceX96(FIXTURE_MID * 97 / 100));
     }
 
-    /// @dev The same sale with no price limit runs the pool's price past the end of the range to
-    /// the end of the price axis. The recentre walks all the way back: its most expensive case.
+    /// @dev The pool's price at the end of the price axis, as a swap that walked past the range
+    /// would leave it. The recentre walks all the way back: its most expensive case.
     function test_fork_recenter_resetsFromTheEndOfThePriceAxis() public {
         _recenterAfterASaleTo(TickMath.MAX_SQRT_PRICE - 1);
     }
 
     function _recenterAfterASaleTo(uint160 limit) internal {
-        deal(WETH, address(this), 1_000_000 ether);
-        _swap(false, 500_000 ether, limit);
+        _swap(false, 0.03 ether);
+        _setPoolPrice(limit);
         assertEq(_poolPrice(), limit);
         (, BlockReference.BlockReading memory reading) = blockRef.stored();
         uint256 deviation = ReferencePrice.deviationBps(_poolPrice(), reading.sqrtPriceX96);
@@ -220,8 +223,12 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         (int24 expectedLower, int24 expectedUpper) = vault.recenterRange(reading.sqrtPriceX96);
         assertEq(lower, expectedLower);
         assertEq(upper, expectedUpper);
-        assertGt(vault.positionLiquidity(), 0);
-        assertApproxEqAbs(_valueAt(reading.mid), value, 3);
+        // A price set by hand leaves the vault's tokens as they were. At the end of the axis the
+        // removal pays only one currency, so nothing can be placed: the walk back is what this measures.
+        if (limit != TickMath.MAX_SQRT_PRICE - 1) {
+            assertGt(vault.positionLiquidity(), 0);
+            assertApproxEqAbs(_valueAt(reading.mid), value, 3);
+        }
 
         // The next swap of the block trades on the same reading.
         BalanceDelta delta = _swap(true, 54e6);

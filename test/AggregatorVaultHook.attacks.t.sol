@@ -292,17 +292,18 @@ contract AggregatorAttacksTest is AggregatorSetup {
         _swap(false, 1 ether);
     }
 
-    function test_noFill_gateOpen_thePoolTakesThePart() public {
+    /// @dev The position takes what pays the swapper more than the makers. The rest is the makers'
+    /// and is not left to the pool, so with every maker asked failing the swap reverts, gate open or not.
+    function test_noFill_gateOpen_whatThePositionDoesNotTakeReverts() public {
         _setMid(MID + MID / 10_000);
         _readFirst();
         for (uint256 i; i < 3; ++i) {
             makers[i].setMode(MockMaker.Mode.SwapReverts);
         }
         uint160 price = _poolPrice();
-        BalanceDelta delta = _swap(false, 1 ether);
-        assertGt(_poolPrice(), price);
-        assertEq(delta.amount1(), -int256(1 ether));
-        assertEq(_swapsOf(0, MAKERS), 0);
+        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
+        _swap(false, 1 ether);
+        assertEq(_poolPrice(), price);
     }
 
     /// @dev Only the three best quotes are tried. The fourth maker would fill and is not asked.
@@ -424,11 +425,13 @@ contract AggregatorAttacksTest is AggregatorSetup {
     //--------------//
 
     function test_deployment_refusesALegThatOutlastsTheReadFloor_aShareAboveTheCap_zeroDust() public {
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0));
+        uint256 bound = uint256(int256(RECENTER_POOL_BOUND));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1, bound));
+        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1, bound));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1, bound));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1, bound));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0, bound));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, 0));
     }
 
     function _refused(AggregatorVaultHook.Aggregation memory a) internal {

@@ -106,7 +106,7 @@ contract RecenteringVaultHook is CuratedVaultHook {
     /// @notice The range `recenter` places for a reference at `refSqrtPriceX96`: centred on the usable
     /// tick nearest to the reference's, `recenterHalfWidth` either side.
     function recenterRange(uint160 refSqrtPriceX96) external view returns (int24 lower, int24 upper) {
-        (lower, upper,,) = RecenterLib.plan(refSqrtPriceX96, refSqrtPriceX96, tickSpacing, recenterHalfWidth, 0, 0);
+        (lower, upper,,,) = RecenterLib.plan(refSqrtPriceX96, refSqrtPriceX96, tickSpacing, recenterHalfWidth, 0, 0);
     }
 
     /// @notice Moves the position to the range `recenterRange` gives for this block's reading.
@@ -154,21 +154,29 @@ contract RecenteringVaultHook is CuratedVaultHook {
         (int24 tickLower_, int24 tickUpper_) = (_position.tickLower, _position.tickUpper);
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
         uint256 drift;
-        (move.lower, move.upper, drift, move.poolDeviationBps) = RecenterLib.plan(
+        uint256 poolTicks;
+        (move.lower, move.upper, drift, move.poolDeviationBps, poolTicks) = RecenterLib.plan(
             reading.sqrtPriceX96, sqrtPriceX96, tickSpacing, recenterHalfWidth, tickLower_, tickUpper_
         );
 
         Refusal refusal = RebalanceLib.rangeRefusal(move.lower, move.upper, tickSpacing, minRangeWidth);
         if (refusal != Refusal.None) revert RebalanceRefused(refusal);
-        if (drift < uint256(int256(recenterMinDrift)) || (move.lower == tickLower_ && move.upper == tickUpper_)) {
-            revert RecenterNotDue(drift);
-        }
+        if (
+            (drift < uint256(int256(recenterMinDrift)) || (move.lower == tickLower_ && move.upper == tickUpper_))
+                && poolTicks <= _recenterPoolBound()
+        ) revert RecenterNotDue(drift);
         if (move.poolDeviationBps > _recenterPoolCeilingBps()) revert RebalanceRefused(Refusal.PoolOffReference);
     }
 
     /// @dev The largest distance of the pool's price from the reference at which a recentre executes.
     function _recenterPoolCeilingBps() internal view virtual returns (uint256) {
         return poolDeviationCeilingBps;
+    }
+
+    /// @dev The distance, in ticks, of the pool's price from the reading beyond which a recentre is
+    /// due even when the reference has not moved from the range's centre. None here.
+    function _recenterPoolBound() internal view virtual returns (uint256) {
+        return type(uint256).max;
     }
 
     /// @dev Runs between the removal of the position and its placement in the new range, with the

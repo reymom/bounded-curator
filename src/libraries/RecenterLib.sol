@@ -22,6 +22,7 @@ library RecenterLib {
     /// range's centre.
     /// @return poolDeviationBps Distance of the pool's price from the reference, as the curator path
     /// measures it.
+    /// @return poolTicks Distance, in ticks, between the pool's tick and the reference's.
     function plan(
         uint160 refSqrtPriceX96,
         uint160 poolSqrtPriceX96,
@@ -29,17 +30,24 @@ library RecenterLib {
         int24 halfWidth,
         int24 tickLower,
         int24 tickUpper
-    ) external pure returns (int24 lower, int24 upper, uint256 drift, uint256 poolDeviationBps) {
+    ) external pure returns (int24 lower, int24 upper, uint256 drift, uint256 poolDeviationBps, uint256 poolTicks) {
         int24 tick = TickMath.getTickAtSqrtPrice(refSqrtPriceX96);
-        int24 below = tick / spacing * spacing;
-        if (tick < 0 && below != tick) below -= spacing;
-        int24 centre = (tick - below) * 2 >= spacing ? below + spacing : below;
-        (lower, upper) = (centre - halfWidth, centre + halfWidth);
+        (lower, upper) = _range(tick, spacing, halfWidth);
 
         // Twice the distance, so that a range with an odd width keeps its half tick.
         int256 twiceDrift = 2 * int256(tick) - (int256(tickLower) + tickUpper);
         drift = (twiceDrift < 0 ? uint256(-twiceDrift) : uint256(twiceDrift)) / 2;
 
         poolDeviationBps = ReferencePrice.deviationBps(poolSqrtPriceX96, refSqrtPriceX96);
+        int256 poolDistance = int256(TickMath.getTickAtSqrtPrice(poolSqrtPriceX96)) - tick;
+        poolTicks = uint256(poolDistance < 0 ? -poolDistance : poolDistance);
+    }
+
+    /// @dev The range centred on the usable tick nearest to `tick`.
+    function _range(int24 tick, int24 spacing, int24 halfWidth) private pure returns (int24 lower, int24 upper) {
+        int24 below = tick / spacing * spacing;
+        if (tick < 0 && below != tick) below -= spacing;
+        int24 centre = (tick - below) * 2 >= spacing ? below + spacing : below;
+        return (centre - halfWidth, centre + halfWidth);
     }
 }

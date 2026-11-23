@@ -56,11 +56,14 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// @param legGas Gas given to each maker leg, so a maker that burns gas cannot take the swap's.
     /// @param dust0 What the first swap of a block sells to each maker before the reference is
     /// read, when the swap sells currency0. Same for `dust1` and currency1.
+    /// @param recenterPoolBound Ticks between the pool's price and the reading beyond which
+    /// `recenter` is due on that alone, whether or not the range would change. At least one.
     struct Aggregation {
         uint256 lpShareBps;
         uint256 legGas;
         uint256 dust0;
         uint256 dust1;
+        uint256 recenterPoolBound;
     }
 
     /// @dev The most `lpShareBps` can be.
@@ -78,15 +81,16 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         // and the 64th its call keeps back, every dust leg before the read had its full
         // allowance: a swap sent with little gas cannot have the reading formed from fewer makers.
         if (
-            a.lpShareBps > MAX_LP_SHARE_BPS || a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0
+            a.lpShareBps > MAX_LP_SHARE_BPS || a.legGas == 0 || a.dust0 == 0 || a.dust1 == 0 || a.recenterPoolBound == 0
                 || blockReference.minReadGas() < a.legGas * 64 / 63
         ) revert InvalidAggregation();
-        _aggregation = AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1);
+        _aggregation = AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound);
     }
 
-    /// @notice What the swap path was deployed with.
-    function aggregation() external view returns (Aggregation memory a) {
-        (a.lpShareBps, a.legGas, a.dust0, a.dust1) = AggregatorLib.unpack(_aggregation);
+    /// @notice What the swap path was deployed with, in one word. `AggregatorLib.unpack` gives the
+    /// values of `Aggregation` back.
+    function aggregation() external view returns (uint256) {
+        return _aggregation;
     }
 
     //-------------------//
@@ -110,6 +114,13 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// reference, because it does not place liquidity at that price: see `_afterRemoval`.
     function _recenterPoolCeilingBps() internal pure override returns (uint256) {
         return type(uint256).max;
+    }
+
+    /// @dev A recentre is also due when the pool's price is further than `recenterPoolBound` ticks
+    /// from the reading: a swap's price moves are the position's own, but nothing else brings the
+    /// pool back to the reference.
+    function _recenterPoolBound() internal view override returns (uint256) {
+        return uint24(_aggregation >> 216);
     }
 
     /// @dev With the position removed the pool is empty: the vault is its only liquidity

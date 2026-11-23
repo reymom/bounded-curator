@@ -235,6 +235,34 @@ contract AggregatorGateTest is AggregatorSetup {
         assertEq(_swapsOf(0, MAKERS), 0);
     }
 
+    /// @dev The gate is open and no maker fills what the position cannot take. The position takes
+    /// what its range holds; the rest would go to the PoolManager's own swap, which walks the price
+    /// through empty ticks to the swapper's limit. It reverts instead.
+    function test_gate_open_whatNeitherTheMakersNorTheRangeFill_reverts() public {
+        _setQuotes(MID + MID / 10_000, 2);
+        for (uint256 i; i < MAKERS; ++i) {
+            makers[i].setMode(MockMaker.Mode.SwapReverts);
+        }
+        uint160 price = _poolPrice();
+
+        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
+        _swap(false, 1_000_000 ether);
+        assertEq(_poolPrice(), price);
+    }
+
+    /// @dev A price at or past the range's edge and an open gate: a swap of one wei that no maker
+    /// fills used to walk the pool's price to the tick bound for nothing.
+    function test_gate_open_priceBeyondTheRange_aTinySwapCannotPushItToTheBound() public {
+        _setQuotes(MID + MID / 10_000, 2);
+        int24 upper = _refTick(MID) + HALF_WIDTH;
+        uint160 beyond = TickMath.getSqrtPriceAtTick(upper + 50);
+        _setPoolPrice(beyond);
+
+        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
+        _swap(false, 1);
+        assertEq(_poolPrice(), beyond);
+    }
+
     /// @dev With the gate shut it reverts: the pool is not a fallback.
     function test_gate_shut_noMakerQuotesTheSize_reverts() public {
         _setQuotes(MID - MID / 10_000, 2);

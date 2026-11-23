@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 
 import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
@@ -34,18 +35,10 @@ contract AggregatorRecenterTest is AggregatorSetup {
         _seed(alice);
     }
 
-    /// @dev No maker fills and the gate is open, so the pool takes a sale of 3 "WETH" and its price
-    /// ends well above the reference's.
+    /// @dev The pool's price ends 4% above the reference's, as swaps of the position can leave it.
     function _pushThePool() internal {
         _setMid(MID + MID / 10_000);
-        _readFirst();
-        for (uint256 i; i < MAKERS; ++i) {
-            makers[i].setMode(MockMaker.Mode.SwapReverts);
-        }
-        _swap(false, 3 ether);
-        for (uint256 i; i < MAKERS; ++i) {
-            makers[i].setMode(MockMaker.Mode.Honest);
-        }
+        _setPoolPrice(TickMath.getSqrtPriceAtTick(_refTick(MID) + 400));
         vm.roll(block.number + 1);
     }
 
@@ -97,7 +90,7 @@ contract AggregatorRecenterTest is AggregatorSetup {
         _pushThePool();
         vault.recenter();
         for (uint256 i; i < MAKERS; ++i) {
-            makers[i].setMode(MockMaker.Mode.SwapReverts);
+            makers[i].setSizeLimit(1);
         }
         uint160 price = _poolPrice();
         _swap(true, 100e6);
@@ -133,6 +126,31 @@ contract AggregatorRecenterTest is AggregatorSetup {
 
         // The next block, with the reference where it was: the range would not change.
         vm.roll(block.number + 1);
+        vm.expectPartialRevert(RecenteringVaultHook.RecenterNotDue.selector);
+        vault.recenter();
+    }
+
+    /// @dev The reference is where the range is centred, so the range would not change; the pool's
+    /// price is at the tick bound. A recentre is due for the pool's distance alone.
+    function test_recenter_isDueWhenThePoolIsFarOffTheReadingAndTheRangeWouldNotChange() public {
+        vault.recenter();
+        vm.roll(block.number + 1);
+        _setPoolPrice(TickMath.MAX_SQRT_PRICE - 1);
+        _readFirst();
+        uint160 ref = _refSqrt();
+
+        vault.recenter();
+
+        assertEq(_poolPrice(), ref, "the pool's price is the reading");
+        assertEq(manager.getLiquidity(poolKey.toId()), vault.positionLiquidity(), "in range");
+        assertGt(vault.positionLiquidity(), 0);
+    }
+
+    /// @dev Within the bound, and the range unchanged: nothing is due.
+    function test_recenter_isNotDueWhenThePoolIsWithinTheBound() public {
+        vault.recenter();
+        vm.roll(block.number + 1);
+        _setPoolPrice(TickMath.getSqrtPriceAtTick(_refTick(MID) + RECENTER_POOL_BOUND));
         vm.expectPartialRevert(RecenteringVaultHook.RecenterNotDue.selector);
         vault.recenter();
     }

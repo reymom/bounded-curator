@@ -9,6 +9,7 @@ import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 import {AggregatorVaultHook} from "../src/AggregatorVaultHook.sol";
+import {AggregatorLib} from "../src/libraries/AggregatorLib.sol";
 import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {AggregatorSetup} from "./utils/AggregatorSetup.sol";
@@ -134,11 +135,13 @@ contract AggregatorFeeTest is AggregatorSetup {
     }
 
     function test_aggregation_isWhatTheVaultWasDeployedWith() public view {
-        AggregatorVaultHook.Aggregation memory a = vault.aggregation();
-        assertEq(a.lpShareBps, LP_SHARE_BPS);
-        assertEq(a.legGas, LEG_GAS);
-        assertEq(a.dust0, DUST0);
-        assertEq(a.dust1, DUST1);
+        (uint256 lpShareBps, uint256 legGas, uint256 dust0, uint256 dust1, uint256 poolBound) =
+            AggregatorLib.unpack(vault.aggregation());
+        assertEq(lpShareBps, LP_SHARE_BPS);
+        assertEq(legGas, LEG_GAS);
+        assertEq(dust0, DUST0);
+        assertEq(dust1, DUST1);
+        assertEq(poolBound, uint256(int256(RECENTER_POOL_BOUND)));
     }
 
     function _bid(uint256 amountIn) internal view returns (uint256) {

@@ -7,6 +7,7 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
 import {Deploy} from "../script/Deploy.s.sol";
 import {AggregatorVaultHook} from "../src/AggregatorVaultHook.sol";
+import {AggregatorLib} from "../src/libraries/AggregatorLib.sol";
 import {BlockReference} from "../src/BlockReference.sol";
 import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
@@ -105,10 +106,11 @@ contract DeployForkTest is TitanFixture {
         assertEq(address(vault.blockReference()), address(blockReference));
         assertEq(address(blockReference.priceReference()), address(priceReference));
         assertEq(vault.owner(), address(script));
-        AggregatorVaultHook.Aggregation memory a = vault.aggregation();
-        assertEq(a.lpShareBps, 1);
-        assertEq(a.legGas, 500_000);
-        assertGe(blockReference.minReadGas(), a.legGas * 64 / 63);
+        (uint256 lpShareBps, uint256 legGas,,, uint256 poolBound) = AggregatorLib.unpack(vault.aggregation());
+        assertEq(lpShareBps, 1);
+        assertEq(legGas, 500_000);
+        assertEq(poolBound, uint256(int256(vault.recenterMinDrift())), "the recentre's drift");
+        assertGe(blockReference.minReadGas(), legGas * 64 / 63);
 
         (bool ok, BlockReference.BlockReading memory reading) = blockReference.stored();
         assertTrue(ok, "the deployment read the reference");
