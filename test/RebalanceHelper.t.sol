@@ -583,6 +583,17 @@ contract RebalanceHelperTest is VaultSetup {
         assertLt(target, TickMath.MAX_SQRT_PRICE);
     }
 
+    /// @dev 10_000 - 1,351 is 93 squared, so the target below the reference is exact there, and
+    /// `deviationBps` rounds a price below the reference away from it.
+    function test_targetFor_belowTheReference_atADeviationWhoseRootIsExact() public view {
+        uint160 refSqrt = 253501851802771692873504253343888783;
+        uint160 poolSqrt = refSqrt / 2;
+        (bool zeroForOne, uint160 target) = helper.targetFor(refSqrt, poolSqrt, 1_351);
+        assertFalse(zeroForOne);
+        assertLe(ReferencePrice.deviationBps(target, refSqrt), 1_351);
+        assertGt(target, poolSqrt);
+    }
+
     /// @dev Wherever the pool stands and whatever the caller asks, a call either reverts and
     /// changes nothing, or executes with the pool within the vault's bound, no further from the
     /// reference than it was, the keeper within its caps and the helper empty.

@@ -244,8 +244,10 @@ contract RebalanceHelper is IUnlockCallback, MakerWake {
             target = uint160(FullMath.mulDiv(refSqrtPriceX96, root, SQRT_SCALE));
         } else {
             uint256 square = (BPS - targetDeviationBps) * 1e32;
-            uint256 root = FixedPointMathLib.sqrt(square);
-            if (root * root < square) ++root;
+            // One above the floor, also when the square is exact (the deviations where 10_000 - d is a
+            // perfect square, such as 1,351): `deviationBps` rounds the distance of a price below the
+            // reference up, so a target exactly d away would be measured as d + 1.
+            uint256 root = FixedPointMathLib.sqrt(square) + 1;
             target = uint160(FullMath.mulDivRoundingUp(refSqrtPriceX96, root, SQRT_SCALE));
         }
         // Rounding can only bring the target to the far side of the pool's price when the two are
