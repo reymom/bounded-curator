@@ -171,7 +171,11 @@ contract AggregatorVaultHookTest is AggregatorSetup {
 
     function test_refuses_aMakerLegFromAnyoneButTheVault() public {
         (bool ok, bytes memory ret) = address(vault)
-            .call(abi.encodeWithSelector(AggregatorLib.leg.selector, manager, address(makers[0]), currency0, currency1, 1, 0));
+            .call(
+                abi.encodeWithSelector(
+                    AggregatorLib.leg.selector, manager, address(makers[0]), currency0, currency1, 1, 0
+                )
+            );
         assertFalse(ok);
         assertEq(bytes4(ret), CuratedVaultHook.OnlySelf.selector);
     }
