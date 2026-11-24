@@ -143,13 +143,24 @@ def send_one(d, args, zero_for_one, amount_in, names, venues):
     if args.dry_run:
         print(json.dumps(rec))
         return rec
+    need = args.gas * ar.to_wei(args.max_fee)
+    have = int(ar.rpc("eth_getBalance", [ar.WALLET, "latest"]), 16)
+    if have < need:  # a node refuses the transaction outright: gas limit times max fee must be covered
+        raise ar.Fail(f"the wallet holds {have / 1e18:.6f} ETH, gas limit x max fee needs {need / 1e18:.6f}: "
+                      f"lower --max-fee or --gas")
     sent_head = ar.head()
+    accepted = False
     for url in BROADCAST:
         try:
             ar.rpc("eth_sendRawTransaction", [raw], url=url)
+            accepted = True
         except ar.Fail as e:
-            if "already known" not in str(e).lower():
+            if "already known" in str(e).lower():
+                accepted = True
+            else:
                 print(f"  {url}: {e}", file=sys.stderr)
+    if not accepted:
+        raise ar.Fail(f"no node accepted {tx}")
     rec["sent_after_block"] = sent_head
     rec["sent_at"] = int(time.time())
     print(f"sent {direction} {tx} nonce {nonce} after block {sent_head}", flush=True)
@@ -302,7 +313,7 @@ def main():
     p.add_argument("--fixed", action="store_true", help="keep the starting direction, do not alternate")
     p.add_argument("--tol-bps", type=int, default=100, help="slack under Uniswap v3's price")
     p.add_argument("--tip", default="0.1gwei")
-    p.add_argument("--max-fee", default="1gwei")
+    p.add_argument("--max-fee", default="0.5gwei")
     p.add_argument("--gas", type=int, default=6_000_000,
                    help="gas limit; the block reference reverts a read with less than minReadGas (3.76M) left")
     p.add_argument("--max-wait", type=int, default=40, help="blocks before the swap is cancelled")

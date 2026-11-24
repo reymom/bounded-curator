@@ -196,3 +196,64 @@ eureka         3      0        3          -       648122                      0
 buildernet     3      2        1    1473070       526250                      3
 blocks passed while a swap waited, by builder: {'quasar': 3, 'builder.ultrasound.money': 1, 'titan': 4, '\u0603\x01\x11\x07�geth�go1.27.1�linux': 1}
 spent 0.003932 ETH
+=== round at 15:30 ===
+  https://ethereum-rpc.publicnode.com: eth_sendRawTransaction: {'code': -32000, 'message': 'Insufficient funds for gas * price + value: have 5944379955864616 want 6000000000000000'}
+  https://eth.drpc.org: eth_sendRawTransaction: {'message': 'Insufficient funds for gas * price + value: have 5944379955864616 want 6000000000000000', 'code': -32000}
+sent USDC->WETH 0xbe7a74785af17941bb07dc4e55df0f9af45a4b14b3bd87ccef7507853a4742c3 nonce 134 after block 26485623
+cancel sent for nonce 134
+  #0 not included -          block - idx - waited 41 gas - makers before - nearest update - vs v3 - bps
+  https://ethereum-rpc.publicnode.com: eth_sendRawTransaction: {'code': -32000, 'message': 'Insufficient funds for gas * price + value: have 5923503724446616 want 6000000000000000'}
+  https://eth.drpc.org: eth_sendRawTransaction: {'message': 'Insufficient funds for gas * price + value: have 5923503724446616 want 6000000000000000', 'code': -32000}
+sent USDC->WETH 0x09ac145e0774b9d0d369f56868bb1ff1f8e69b84ab0da5a62002f52b680d5804 nonce 135 after block 26485665
+cancel sent for nonce 135
+  #1 not included -          block - idx - waited 41 gas - makers before - nearest update - vs v3 - bps
+
+19 swaps
+builder        n filled reverted gas filled gas reverted makers before (median)
+quasar         6      5        1    1435084       521564                      3
+titan          5      1        4    1469539       530351                      1
+eureka         3      0        3          -       648122                      0
+buildernet     3      2        1    1473070       526250                      3
+not included   2      0        0          -            -                      0
+blocks passed while a swap waited, by builder: {'quasar': 5, 'builder.ultrasound.money': 1, 'titan': 61, '\u0603\x01\x11\x07�geth�go1.27.1�linux': 1, 'buildernet': 11, 'Builder+ www.btcs.com/bu': 1, '0x388c818ca8b9251b393131': 2, 'Nethermind v2.0.0': 1, 'eureka': 6, '\u0603\x01\x11\x08�geth�go1.27.1�linux': 1, 'erigon-3.7.1-8c1e3893': 1}
+spent 0.003932 ETH
+=== round at 19:30 ===
+  https://ethereum-rpc.publicnode.com: eth_sendRawTransaction: {'code': -32000, 'message': 'Insufficient funds for gas * price + value: have 5902949862831616 want 6000000000000000'}
+  https://eth.drpc.org: eth_sendRawTransaction: {'message': 'Insufficient funds for gas * price + value: have 5902949862831616 want 6000000000000000', 'code': -32000}
+sent USDC->WETH 0x4ff6a56e79de93cd8e850e5b36fdab42d1f7a7d7f850b18c8e6c6d8aadafe290 nonce 136 after block 26486820
+cancel sent for nonce 136
+  #0 not included -          block - idx - waited 41 gas - makers before - nearest update - vs v3 - bps
+  https://ethereum-rpc.publicnode.com: eth_sendRawTransaction: {'code': -32000, 'message': 'Insufficient funds for gas * price + value: have 5886118884072616 want 6000000000000000'}
+  https://eth.drpc.org: eth_sendRawTransaction: {'message': 'Insufficient funds for gas * price + value: have 5886118884072616 want 6000000000000000', 'code': -32000}
+sent USDC->WETH 0x7379fc1073af7491fb25fafc9b9ce7154f341ecf6a4baf9352694f6ba42ae47f nonce 137 after block 26486863
+cancel sent for nonce 137
+  #1 not included -          block - idx - waited 41 gas - makers before - nearest update - vs v3 - bps
+
+21 swaps
+builder        n filled reverted gas filled gas reverted makers before (median)
+quasar         6      5        1    1435084       521564                      3
+titan          5      1        4    1469539       530351                      1
+not included   4      0        0          -            -                      0
+eureka         3      0        3          -       648122                      0
+buildernet     3      2        1    1473070       526250                      3
+blocks passed while a swap waited, by builder: {'quasar': 18, 'builder.ultrasound.money': 1, 'titan': 111, '\u0603\x01\x11\x07�geth�go1.27.1�linux': 1, 'buildernet': 16, 'Builder+ www.btcs.com/bu': 1, '0x388c818ca8b9251b393131': 3, 'Nethermind v2.0.0': 1, 'eureka': 9, '\u0603\x01\x11\x08�geth�go1.27.1�linux': 1, 'erigon-3.7.1-8c1e3893': 1, 'bombora.build 🌊': 10}
+spent 0.003932 ETH
+=== round at 23:30 ===
+  https://ethereum-rpc.publicnode.com: eth_sendRawTransaction: {'code': -32000, 'message': 'Insufficient funds for gas * price + value: have 5868439125465616 want 6000000000000000'}
+  https://eth.drpc.org: eth_sendRawTransaction: {'message': 'Insufficient funds for gas * price + value: have 5868439125465616 want 6000000000000000', 'code': -32000}
+sent USDC->WETH 0x7305bdbc60755d891bf06d1f2e19db846f5fee9bb5dc7a81f36b6ae8a09bd8ff nonce 138 after block 26488018
+=== round at 23:34 (rerun, max fee 0.5 gwei) ===
+sent USDC->WETH 0x3cbb16cc26269f516958af59bc4971cb30c68e8fed12a0338d515c3def465f8f nonce 138 after block 26488039
+  #0 filled    titan      block 26488041 idx 160 waited 1 gas 1442195 makers before ['ElZorro', 'Kipseli', 'Tempest'] nearest update 159 vs v3 -4.8 bps
+sent WETH->USDC 0xfbdcd4443ec7e1176df43e25c8cd334da1fdf72f1f74f471fb9ff8f2f5431088 nonce 139 after block 26488041
+  #1 filled    quasar     block 26488042 idx 213 waited 0 gas 1473096 makers before ['ElZorro', 'Kipseli', 'Tempest'] nearest update 212 vs v3 0.4 bps
+
+23 swaps
+builder        n filled reverted gas filled gas reverted makers before (median)
+quasar         7      6        1    1454090       521564                      3
+titan          6      2        4    1455867       530351                      1
+not included   4      0        0          -            -                      0
+eureka         3      0        3          -       648122                      0
+buildernet     3      2        1    1473070       526250                      3
+blocks passed while a swap waited, by builder: {'quasar': 18, 'builder.ultrasound.money': 1, 'titan': 111, '\u0603\x01\x11\x07�geth�go1.27.1�linux': 1, 'buildernet': 16, 'Builder+ www.btcs.com/bu': 1, '0x388c818ca8b9251b393131': 3, 'Nethermind v2.0.0': 1, 'eureka': 9, '\u0603\x01\x11\x08�geth�go1.27.1�linux': 1, 'erigon-3.7.1-8c1e3893': 1, 'bombora.build 🌊': 10, 'reth/v2.11.0/linux': 1}
+spent 0.004765 ETH
