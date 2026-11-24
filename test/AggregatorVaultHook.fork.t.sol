@@ -16,6 +16,7 @@ import {BlockReference} from "../src/BlockReference.sol";
 import {PropAmmReference} from "../src/PropAmmReference.sol";
 import {AggregatorLib} from "../src/libraries/AggregatorLib.sol";
 import {ReferencePrice} from "../src/libraries/ReferencePrice.sol";
+import {MockV3Pool} from "./mocks/MockV3Pool.sol";
 import {AggregatorSetup} from "./utils/AggregatorSetup.sol";
 import {TitanFixture} from "./utils/TitanFixture.sol";
 import {VaultValue} from "./utils/VaultValue.sol";
@@ -33,7 +34,6 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
     address constant POOL_MANAGER = 0x000000000004444c5dc75cB358380D2e3dE08A90;
     address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
     address constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
-    address constant V3_POOL = 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640;
     /// @dev Above the read floor of this fork's block reference, which is 3,755,555.
     uint256 constant FORK_GAS_RESERVE = 4_500_000;
     /// @dev What the five venues give on this fixture: 1,816.9935 USDC per WETH.
@@ -59,6 +59,12 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         blockRef = new BlockReference(
             propRef, uint256(5 * 2 * 350_000) * 64 / 63 + 200_000, 0.0005 ether, 1e6, IPoolManager(POOL_MANAGER)
         );
+
+        // These tests are about the vault's own swap path, so Uniswap v3 is a mock that pays 20% under
+        // the fixture's mid: the makers beat it. Against the real pool see `AggregatorVault21.fork.t.sol`.
+        v3 = new MockV3Pool(USDC, WETH, FIXTURE_MID, V3_FEE_BPS);
+        deal(USDC, address(v3), 1_000_000_000e6);
+        deal(WETH, address(v3), 1_000_000 ether);
 
         manager = IPoolManager(POOL_MANAGER);
         currency0 = Currency.wrap(USDC);
@@ -105,7 +111,7 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
     }
 
     /// @dev 0.0005 WETH or 1 USDC to each maker, the size the wake probe sold.
-    function _aggregation() internal pure override returns (AggregatorVaultHook.Aggregation memory) {
+    function _aggregation() internal view override returns (AggregatorVaultHook.Aggregation memory) {
         return AggregatorVaultHook.Aggregation({
             lpShareBps: LP_SHARE_BPS,
             legGas: LEG_GAS,
@@ -113,7 +119,7 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
             dust1: 0.0005 ether,
             recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND)),
             maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS,
-            v3Pool: V3_POOL,
+            v3Pool: address(v3),
             edgeBps: EDGE_BPS,
             premiumGas: PREMIUM_GAS,
             swapGasReserve: FORK_GAS_RESERVE
@@ -244,12 +250,16 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
         assertEq(delta.amount0(), -int256(54e6));
     }
 
-    /// @dev A block later, without new overrides, the makers' quotes are stale: no reading forms
-    /// and the swap reverts.
-    function test_fork_staleMakers_theSwapReverts() public {
+    /// @dev A block later, without new overrides, the makers' quotes are stale: no reading forms, the
+    /// fresh path reverts inside its own call, and Uniswap v3 fills the whole input.
+    function test_fork_staleMakers_uniswapV3Fills() public {
         vm.roll(block.number + 1);
         vm.warp(block.timestamp + 12);
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoFreshPrice.selector)));
-        _swap(false, 0.03 ether);
+        uint160 price = _poolPrice();
+        BalanceDelta delta = _swap(false, 0.03 ether);
+        assertEq(delta.amount1(), -int256(0.03 ether));
+        assertEq(uint256(int256(delta.amount0())), _v3Out(false, 0.03 ether));
+        assertEq(_poolPrice(), price);
+        assertEq(_swapsOf(0, 0), 0);
     }
 }

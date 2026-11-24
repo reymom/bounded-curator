@@ -108,7 +108,9 @@ contract Deploy is Script {
     /// (default 500): the most one recentre may move the range's centre, in basis points of price.
     /// The Uniswap v3 side: the pool is the USDC/WETH 0.05% one, `EDGE_BPS` (default 4) and
     /// `PREMIUM_GAS` (default 1,300,000) set the swap size from which the fresh path is tried at a
-    /// gas price, and `SWAP_GAS_RESERVE` is the gas that must be left when it is.
+    /// gas price, and `SWAP_GAS_RESERVE` is the gas that must be left when it is: by default the
+    /// block reference's read floor plus 2,050,000, which is 765,000 over what a fill with the
+    /// aggregator's five makers needed beyond the floor, measured on a fork.
     function deployAggregator(address deployer, PropAmmReference priceReference)
         public
         returns (BlockReference blockReference, AggregatorVaultHook hook)
@@ -167,6 +169,7 @@ contract Deploy is Script {
         internal
         returns (AggregatorVaultHook hook)
     {
+        uint256 minReadGas = BlockReference(address(params.priceReference)).minReadGas();
         int24 recenterHalfWidth = int24(int256(vm.envOr("RECENTER_HALF_WIDTH", uint256(int256(halfWidth)))));
         uint256 minDrift = vm.envOr("RECENTER_MIN_DRIFT", uint256(int256(recenterHalfWidth / 2)));
         bytes memory constructorArgs = abi.encode(
@@ -183,7 +186,7 @@ contract Deploy is Script {
                 v3Pool: UNISWAP_V3_USDC_WETH_005,
                 edgeBps: vm.envOr("EDGE_BPS", uint256(4)),
                 premiumGas: vm.envOr("PREMIUM_GAS", uint256(1_300_000)),
-                swapGasReserve: vm.envOr("SWAP_GAS_RESERVE", uint256(5_000_000))
+                swapGasReserve: vm.envOr("SWAP_GAS_RESERVE", minReadGas + 2_050_000)
             })
         );
         uint160 flags = uint160(
