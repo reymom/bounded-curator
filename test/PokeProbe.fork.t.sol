@@ -58,6 +58,28 @@ contract PokeProbeForkTest is TitanFixture {
         assertEq(IERC20(WETH).balanceOf(address(probe)), 0.001 ether, "nothing left the contract");
     }
 
+    function _probeAt(bool fresh) internal returns (PokeProbe probe) {
+        Fixture memory fixture = _loadFixture(FIXTURE);
+        vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
+        probe = new PokeProbe();
+        deal(WETH, address(probe), 0.001 ether);
+        if (fresh) _applyOverrides(fixture);
+    }
+
+    function test_fork_pokeAtLeastRevertsWhereTheMakersAreStale() public {
+        PokeProbe probe = _probeAt(false);
+        vm.expectRevert(abi.encodeWithSelector(PokeProbe.TooFewFills.selector, 0, 3));
+        probe.pokeAtLeast(_makers(), 0.00005 ether, 3);
+        assertEq(IERC20(WETH).balanceOf(address(probe)), 0.001 ether, "nothing left the contract");
+    }
+
+    function test_fork_pokeAtLeastFillsWhereTheMakersAreFresh() public {
+        PokeProbe probe = _probeAt(true);
+        probe.pokeAtLeast(_makers(), 0.00005 ether, 3);
+        assertLe(IERC20(WETH).balanceOf(address(probe)), 0.001 ether - 3 * 0.00005 ether);
+        assertGt(IERC20(USDC).balanceOf(address(probe)), 0);
+    }
+
     function test_fork_onlyTheOwnerPokesOrSweeps() public {
         Fixture memory fixture = _loadFixture(FIXTURE);
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
@@ -66,6 +88,9 @@ contract PokeProbeForkTest is TitanFixture {
         vm.prank(address(0xBEEF));
         vm.expectRevert(PokeProbe.NotOwner.selector);
         probe.poke(_makers(), 1);
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(PokeProbe.NotOwner.selector);
+        probe.pokeAtLeast(_makers(), 1, 0);
         vm.prank(address(0xBEEF));
         vm.expectRevert(PokeProbe.NotOwner.selector);
         probe.sweep(WETH);

@@ -1,0 +1,20 @@
+sent lenient 0x860ab46835eb05df8342b56f3604cd18a9c9b74bb751f82150d5b8ee039ddbf5 nonce 119 after block 26484682
+Traceback (most recent call last):
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-probe/script/probe/poke_ab.py", line 135, in <module>
+    main()
+    ~~~~^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-probe/script/probe/poke_ab.py", line 129, in main
+    print(f"  #{k} {rec['arm']:7s} status {rec.get('status', rec['outcome'])} builder {rec.get('builder', '-')[:20]!r} "
+                                                             ~~~^^^^^^^^^^^
+KeyError: 'outcome'
+sent strict 0xf354dfc3cb6692e0b9e71c0c3158d09eb24b61d48594cf2b15b58ef4e2056cca nonce 120 after block 26484684
+  #1 strict  status 1 builder 'Titan (titanbuilder.' block 26484685 idx 55 fills 5 updates before {'ElZorro': 52, 'Kipseli': 53, 'Tempest': 54} waited []
+sent lenient 0x4cd0b496faa42911f6426c2b793539ad6f24df253b288f4a552bcaf30381f262 nonce 121 after block 26484685
+  #2 lenient status 1 builder 'Titan (titanbuilder.' block 26484686 idx 164 fills 5 updates before {'ElZorro': 161, 'Kipseli': 162, 'Tempest': 13} waited []
+sent strict 0x5646fbce4ff677f9f52b370d685028696e5b8910f4a30b61744191f4eca48355 nonce 122 after block 26484686
+  #3 strict  status 1 builder 'Titan (titanbuilder.' block 26484687 idx 126 fills 5 updates before {'ElZorro': 123, 'Kipseli': 124, 'Tempest': 125} waited []
+  https://ethereum-rpc.publicnode.com: eth_sendRawTransaction: {'code': -32000, 'message': 'nonce too low: next nonce 123, tx nonce 122'}
+  https://eth.drpc.org: eth_sendRawTransaction: {'message': 'nonce too low: next nonce 123, tx nonce 122', 'code': -32000}
+sent lenient 0x6df46c164250e70ba05449bc17d8d464886704756f8532cffa338e9c62294e97 nonce 122 after block 26484687
+  #4 lenient status replaced builder '-' block - idx - fills 0 updates before {} waited []
+sent strict 0x073d49908ec5dfdec6ebc4423e210b683bac8ccc589d550f4aac3ef9def5a2e3 nonce 123 after block 26484687

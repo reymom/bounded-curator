@@ -8,7 +8,8 @@ import {IPropAMM} from "../../src/interfaces/IPropAMM.sol";
 
 /// @title PokeProbe
 /// @notice Sells dust WETH to each named maker for USDC, as an ordinary transaction would, and reports
-/// which sales filled. A failing maker is undone on its own and skipped; the call never reverts on it.
+/// which sales filled. A failing maker is undone on its own and skipped. `poke` never reverts on it;
+/// `pokeAtLeast` reverts unless enough sales filled, as a swap that needs fresh makers does.
 contract PokeProbe {
     using SafeERC20 for IERC20;
 
@@ -25,6 +26,7 @@ contract PokeProbe {
 
     error NotOwner();
     error OnlySelf();
+    error TooFewFills(uint256 filled, uint256 minFilled);
 
     constructor() {
         owner = msg.sender;
@@ -32,6 +34,17 @@ contract PokeProbe {
 
     function poke(address[] calldata makers, uint256 dust) external {
         if (msg.sender != owner) revert NotOwner();
+        _poke(makers, dust);
+    }
+
+    /// @notice `poke`, and the whole transaction reverts unless at least `minFilled` sales filled.
+    function pokeAtLeast(address[] calldata makers, uint256 dust, uint256 minFilled) external {
+        if (msg.sender != owner) revert NotOwner();
+        uint256 filled = _poke(makers, dust);
+        if (filled < minFilled) revert TooFewFills(filled, minFilled);
+    }
+
+    function _poke(address[] calldata makers, uint256 dust) internal returns (uint256 filledCount) {
         for (uint256 i; i < makers.length; ++i) {
             uint256 before = IERC20(USDC).balanceOf(address(this));
             bool filled;
@@ -39,6 +52,7 @@ contract PokeProbe {
                 filled = true;
             } catch {}
             uint256 out = filled ? IERC20(USDC).balanceOf(address(this)) - before : 0;
+            if (filled) ++filledCount;
             emit Poked(block.number, makers[i], filled, out);
         }
     }
