@@ -235,7 +235,8 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     fallback() external {
         if (
             msg.sender != address(this)
-                && (msg.sig != AggregatorLib.uniswapV3SwapCallback.selector || msg.sender != address(uint160(_v3Config)))
+                && (msg.sig != AggregatorLib.uniswapV3SwapCallback.selector
+                    || msg.sender != address(uint160(_v3Config)))
         ) revert OnlySelf();
         _toLibrary();
     }

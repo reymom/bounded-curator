@@ -63,6 +63,14 @@ interface IUniswapV3Swap {
 /// a maker cannot store a reading while they run. Every later swap, recentre and curator intent of
 /// the block uses that reading.
 ///
+/// Uniswap v3 comes first. The swap is quoted on Uniswap v3's USDC/WETH 0.05% pool for its whole
+/// input (the revert-quote pattern), and everything above is the fresh path, which runs in a call
+/// the vault makes to itself and is kept only when the swapper ends with more than that quote. It is
+/// tried only when the swap's value times `edgeBps` covers `premiumGas` at the transaction's gas
+/// price, and only with `gasReserve` gas left. In every other case, including a block whose makers
+/// are stale, the whole input is swapped on Uniswap v3 and the pool's position does not trade, so the
+/// swapper receives at least what Uniswap v3 pays for the same input at the same state, before gas.
+///
 /// What a maker can and cannot do to a swap:
 /// - Each leg is a call the vault makes to itself with `legGas`, so a maker that reverts, burns
 ///   gas or returns oversized data costs that leg and no more. The leg is undone and the next
@@ -73,8 +81,9 @@ interface IUniswapV3Swap {
 ///   its leg.
 /// - A maker's part must pay, on average, no worse than the swapper's price limit.
 /// - The position's part is only what its range holds up to the price where it stops paying more
-///   than the makers. When no maker fills the rest, the swap reverts `NoMakerFill`, with the gate
-///   open or shut: the PoolManager's own swap is never given input the range cannot take.
+///   than the makers. When no maker fills the rest, the fresh path reverts `NoMakerFill`, with the gate
+///   open or shut, and the swap goes to Uniswap v3: the PoolManager's own swap is never given input
+///   the range cannot take.
 /// - A leg pays the maker from the PoolManager's balance of the input currency, before the
 ///   swapper pays in. A leg larger than that balance fails like any other.
 /// @dev Deployed once and called by the vault through delegatecall (its external functions), which
@@ -91,6 +100,10 @@ library AggregatorLib {
     /// @param dust0 What the first swap of a block sells to each maker when it sells currency0.
     /// Same for `dust1`.
     /// @param tickLower Lower tick of the vault's position. Same for `tickUpper`.
+    /// @param v3Pool The Uniswap v3 pool the swap is quoted on and falls back to.
+    /// @param edgeBps The fresh path's expected edge over Uniswap v3, in basis points of the swap.
+    /// @param premiumGas The gas the fresh path costs more than the Uniswap v3 path.
+    /// @param gasReserve The gas that must be left when the fresh path is tried.
     struct Config {
         IPoolManager manager;
         BlockReference blockReference;
@@ -351,7 +364,10 @@ library AggregatorLib {
     function _floorForQuote(Fill memory f, uint256 quote) private pure returns (uint256) {
         uint256 target = quote + 1;
         if (target <= f.curveOut) return 0;
-        uint256 gross = FullMath.mulDivRoundingUp(target - f.curveOut, BPS, BPS - f.shareBps);
+        uint256 needed = target - f.curveOut;
+        uint256 gross = FullMath.mulDivRoundingUp(needed, BPS, BPS - f.shareBps);
+        // The rounding up can be one more than the share's rounding down needs.
+        if (gross != 0 && gross - 1 - (gross - 1) * f.shareBps / BPS >= needed) --gross;
         return gross > f.makerOut ? gross - f.makerOut : 0;
     }
 
@@ -388,10 +404,7 @@ library AggregatorLib {
     /// as `_quoteViaPoolCallRevertData` of `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT),
     /// commit c45509f, src/aggregator-hooks/implementations/UniswapV3/UniswapV3Aggregator.sol.
     /// Reverts when the pool cannot take the whole input within `limit`.
-    function _quoteV3(Config memory c, bool zeroForOne, uint256 amountIn, uint160 limit)
-        private
-        returns (uint256 out)
-    {
+    function _quoteV3(Config memory c, bool zeroForOne, uint256 amountIn, uint160 limit) private returns (uint256 out) {
         _setV3Mode(c.v3Pool, V3_QUOTING);
         (bool success, bytes memory ret) =
             c.v3Pool.call(abi.encodeCall(IUniswapV3Swap.swap, (address(this), zeroForOne, int256(amountIn), limit, "")));
@@ -738,14 +751,11 @@ library AggregatorLib {
     /// the swap if that is less, and sets `f.curveOut` to what the PoolManager's own swap pays for
     /// it. That swap is given this input and no more, so it may stop a rounding short of `end`: the
     /// output counted is that of the step it takes, from `start` towards `stop`.
-    function _curveStep(
-        Fill memory f,
-        uint160 start,
-        uint160 end,
-        uint160 stop,
-        uint128 liquidity,
-        uint24 swapFee
-    ) private pure returns (uint256 part) {
+    function _curveStep(Fill memory f, uint160 start, uint160 end, uint160 stop, uint128 liquidity, uint24 swapFee)
+        private
+        pure
+        returns (uint256 part)
+    {
         (, uint256 amountIn,, uint256 feeAmount) =
             SwapMath.computeSwapStep(start, end, liquidity, -int256(f.rest), swapFee);
         part = amountIn + feeAmount;
