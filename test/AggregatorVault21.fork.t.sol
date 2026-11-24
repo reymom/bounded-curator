@@ -24,9 +24,13 @@ import {AggregatorLib} from "../src/libraries/AggregatorLib.sol";
 import {TitanFixture} from "./utils/TitanFixture.sol";
 
 interface IV3 {
-    function swap(address recipient, bool zeroForOne, int256 amountSpecified, uint160 sqrtPriceLimitX96, bytes calldata data)
-        external
-        returns (int256 amount0, int256 amount1);
+    function swap(
+        address recipient,
+        bool zeroForOne,
+        int256 amountSpecified,
+        uint160 sqrtPriceLimitX96,
+        bytes calldata data
+    ) external returns (int256 amount0, int256 amount1);
     function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint8, bool);
 }
 
@@ -41,6 +45,20 @@ interface IV4Quoter {
     function quoteExactInputSingle(QuoteExactSingleParams memory params)
         external
         returns (uint256 amountOut, uint256 gasEstimate);
+}
+
+/// @dev The deployment script with the swap gas reserve a test chooses.
+contract DeployWithReserve is Deploy {
+    uint256 public reserve;
+
+    function setReserve(uint256 reserve_) external {
+        reserve = reserve_;
+    }
+
+    function _envUint(string memory name, uint256 fallback_) internal view override returns (uint256) {
+        if (reserve != 0 && keccak256(bytes(name)) == keccak256("SWAP_GAS_RESERVE")) return reserve;
+        return super._envUint(name, fallback_);
+    }
 }
 
 /// @notice Vault 2.1 on a mainnet fork at the block Titan built on the state of
@@ -61,7 +79,7 @@ abstract contract AggregatorVault21Base is TitanFixture {
     bytes32 constant PATH_FILLED = keccak256("PathFilled(bytes32,address,bool,uint256)");
 
     Fixture fixture;
-    Deploy script;
+    DeployWithReserve script;
     Swap urSwap;
     PoolSwapTest router;
     BlockReference blockRef;
@@ -86,18 +104,15 @@ abstract contract AggregatorVault21Base is TitanFixture {
     function _setUpFork() internal {
         fixture = _loadFixture(vm.envOr("WAKE_FIXTURE", FIXTURE));
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
-        script = new Deploy();
+        script = new DeployWithReserve();
         urSwap = new Swap();
         router = new PoolSwapTest(MANAGER);
-        vm.setEnv("RECENTER_HALF_WIDTH", "300");
-        vm.setEnv("RECENTER_MIN_DRIFT", "0");
-        vm.setEnv("RECENTER_POOL_BOUND", "300");
     }
 
     /// @dev The stack as `runAggregator` deploys it over the aggregator's own reference, a deposit,
     /// and funds for the swapper. `reserve` is the swap gas reserve, zero for the script's default.
     function _deployStack(uint256 reserve) internal {
-        if (reserve != 0) vm.setEnv("SWAP_GAS_RESERVE", vm.toString(reserve));
+        script.setReserve(reserve);
         PropAmmReference ref = script.deployAggregatorReference();
         (blockRef, vault) = script.deployAggregator(address(script), ref);
         venues = ref.venues();
@@ -128,8 +143,10 @@ abstract contract AggregatorVault21Base is TitanFixture {
         IERC20(WETH).approve(address(router), type(uint256).max);
         IERC20(USDC).approve(urSwap.PERMIT2(), type(uint256).max);
         IERC20(WETH).approve(urSwap.PERMIT2(), type(uint256).max);
-        IPermit2(urSwap.PERMIT2()).approve(USDC, urSwap.UNIVERSAL_ROUTER(), type(uint160).max, uint48(block.timestamp + 1 days));
-        IPermit2(urSwap.PERMIT2()).approve(WETH, urSwap.UNIVERSAL_ROUTER(), type(uint160).max, uint48(block.timestamp + 1 days));
+        IPermit2(urSwap.PERMIT2())
+            .approve(USDC, urSwap.UNIVERSAL_ROUTER(), type(uint160).max, uint48(block.timestamp + 1 days));
+        IPermit2(urSwap.PERMIT2())
+            .approve(WETH, urSwap.UNIVERSAL_ROUTER(), type(uint160).max, uint48(block.timestamp + 1 days));
         vm.stopPrank();
         deal(USDC, address(this), 10_000_000e6);
         deal(WETH, address(this), 10_000 ether);
@@ -173,9 +190,7 @@ abstract contract AggregatorVault21Base is TitanFixture {
     {
         (address tokenIn, address tokenOut) = zeroForOne ? (USDC, WETH) : (WETH, USDC);
         uint256 outBefore = IERC20(tokenOut).balanceOf(swapper);
-        bytes memory data = abi.encodeCall(
-            router.swap, (key, params, PoolSwapTest.TestSettings(false, false), "")
-        );
+        bytes memory data = abi.encodeCall(router.swap, (key, params, PoolSwapTest.TestSettings(false, false), ""));
         vm.recordLogs();
         vm.prank(swapper);
         uint256 g = gasleft();
@@ -549,7 +564,8 @@ contract AggregatorVault21ForkTest is AggregatorVault21Base {
 
     function test_callback_nobodyButTheV3PoolInsideASwapCanCallIt() public {
         _fresh();
-        bytes memory data = abi.encodeWithSignature("uniswapV3SwapCallback(int256,int256,bytes)", int256(1), int256(-1), "");
+        bytes memory data =
+            abi.encodeWithSignature("uniswapV3SwapCallback(int256,int256,bytes)", int256(1), int256(-1), "");
         // Anyone.
         (bool ok, bytes memory ret) = address(vault).call(data);
         assertFalse(ok);
