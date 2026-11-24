@@ -33,6 +33,9 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
     address constant POOL_MANAGER = 0x000000000004444c5dc75cB358380D2e3dE08A90;
     address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
     address constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
+    address constant V3_POOL = 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640;
+    /// @dev Above the read floor of this fork's block reference, which is 3,755,555.
+    uint256 constant FORK_GAS_RESERVE = 4_500_000;
     /// @dev What the five venues give on this fixture: 1,816.9935 USDC per WETH.
     uint256 constant FIXTURE_MID = 1_816_993_500;
     bytes32 constant TRANSFER = keccak256("Transfer(address,address,uint256)");
@@ -109,7 +112,11 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
             dust0: 1e6,
             dust1: 0.0005 ether,
             recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND)),
-            maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS
+            maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS,
+            v3Pool: V3_POOL,
+            edgeBps: EDGE_BPS,
+            premiumGas: PREMIUM_GAS,
+            swapGasReserve: FORK_GAS_RESERVE
         });
     }
 

@@ -21,6 +21,7 @@ import {BlockReference} from "../../src/BlockReference.sol";
 import {CuratedVaultHook} from "../../src/CuratedVaultHook.sol";
 import {PropAmmReference} from "../../src/PropAmmReference.sol";
 import {MockMaker} from "../mocks/MockMaker.sol";
+import {MockV3Pool} from "../mocks/MockV3Pool.sol";
 import {VaultSetup} from "./VaultSetup.sol";
 
 /// @notice The aggregator vault on a local PoolManager, over a real `PropAmmReference` and
@@ -47,6 +48,14 @@ abstract contract AggregatorSetup is VaultSetup {
     // What the first swap of a block sells to each maker: 0.18 "USDC" or 0.0001 "WETH".
     uint256 internal constant DUST0 = 0.18e6;
     uint256 internal constant DUST1 = 0.0001 ether;
+    // The Uniswap v3 side: the fresh path is tried from 4 bps of the swap's value over 1.3M gas at the
+    // gas price, and needs more than the block reference's read floor left.
+    uint256 internal constant EDGE_BPS = 4;
+    uint256 internal constant PREMIUM_GAS = 1_300_000;
+    uint256 internal constant SWAP_GAS_RESERVE = 3_400_000;
+    // The mock Uniswap v3 pool pays the mid less 20%, so the fresh path beats it whatever a swap's
+    // size or split unless a test sets a better price with `v3.set`.
+    uint256 internal constant V3_FEE_BPS = 2_000;
     uint160 internal constant FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
@@ -56,6 +65,7 @@ abstract contract AggregatorSetup is VaultSetup {
     PropAmmReference internal propRef;
     BlockReference internal blockRef;
     MockMaker[] internal makers;
+    MockV3Pool internal v3;
     IERC20 internal token0;
     IERC20 internal token1;
     /// @dev The pool with the vault's pool's currencies, fee and tick spacing, and no hook.
@@ -79,6 +89,9 @@ abstract contract AggregatorSetup is VaultSetup {
             list[i] = address(maker);
         }
         _setMid(MID);
+        v3 = new MockV3Pool(address(token0), address(token1), MID, V3_FEE_BPS);
+        token0.transfer(address(v3), 1e30);
+        token1.transfer(address(v3), 1e30);
         propRef = new PropAmmReference(
             address(token1),
             address(token0),
@@ -119,7 +132,7 @@ abstract contract AggregatorSetup is VaultSetup {
         return HookMiner.find(address(this), flags, type(AggregatorVaultHook).creationCode, args);
     }
 
-    function _constructorArgs(CuratedVaultHook.Params memory params) internal pure virtual returns (bytes memory) {
+    function _constructorArgs(CuratedVaultHook.Params memory params) internal view virtual returns (bytes memory) {
         return abi.encode(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, _aggregation());
     }
 
@@ -131,14 +144,18 @@ abstract contract AggregatorSetup is VaultSetup {
         return new AggregatorVaultHook{salt: salt}(params, RECENTER_HALF_WIDTH, RECENTER_MIN_DRIFT, _aggregation());
     }
 
-    function _aggregation() internal pure virtual returns (AggregatorVaultHook.Aggregation memory) {
+    function _aggregation() internal view virtual returns (AggregatorVaultHook.Aggregation memory) {
         return AggregatorVaultHook.Aggregation({
             lpShareBps: LP_SHARE_BPS,
             legGas: LEG_GAS,
             dust0: DUST0,
             dust1: DUST1,
             recenterPoolBound: uint256(int256(RECENTER_POOL_BOUND)),
-            maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS
+            maxRecenterMoveBps: MAX_RECENTER_MOVE_BPS,
+            v3Pool: address(v3),
+            edgeBps: EDGE_BPS,
+            premiumGas: PREMIUM_GAS,
+            swapGasReserve: SWAP_GAS_RESERVE
         });
     }
 
@@ -204,6 +221,17 @@ abstract contract AggregatorSetup is VaultSetup {
             reason,
             abi.encodeWithSelector(Hooks.HookCallFailed.selector)
         );
+    }
+
+    /// @dev What the mock Uniswap v3 pool pays for `amountIn`.
+    function _v3Out(bool zeroForOne, uint256 amountIn) internal view returns (uint256 out) {
+        out = zeroForOne ? amountIn * 1e18 / v3.mid() : amountIn * v3.mid() / 1e18;
+        out -= out * v3.feeBps() / 10_000;
+    }
+
+    /// @dev The swapper's balance change in the currency it receives.
+    function _received(BalanceDelta delta, bool zeroForOne) internal pure returns (uint256) {
+        return uint256(int256(zeroForOne ? delta.amount1() : delta.amount0()));
     }
 
     function _poolPrice() internal view returns (uint160 sqrtPriceX96) {

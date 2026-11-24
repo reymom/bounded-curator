@@ -106,6 +106,9 @@ contract Deploy is Script {
     /// and `RECENTER_POOL_BOUND` (default the recentre's drift): the ticks between the pool's price
     /// and the reading beyond which a recentre is due on that alone, and `MAX_RECENTER_MOVE_BPS`
     /// (default 500): the most one recentre may move the range's centre, in basis points of price.
+    /// The Uniswap v3 side: the pool is the USDC/WETH 0.05% one, `EDGE_BPS` (default 4) and
+    /// `PREMIUM_GAS` (default 1,300,000) set the swap size from which the fresh path is tried at a
+    /// gas price, and `SWAP_GAS_RESERVE` is the gas that must be left when it is.
     function deployAggregator(address deployer, PropAmmReference priceReference)
         public
         returns (BlockReference blockReference, AggregatorVaultHook hook)
@@ -176,7 +179,11 @@ contract Deploy is Script {
                 dust0: vm.envOr("DUST_USDC", uint256(0.1e6)),
                 dust1: vm.envOr("DUST_WETH", uint256(0.00005 ether)),
                 recenterPoolBound: vm.envOr("RECENTER_POOL_BOUND", minDrift),
-                maxRecenterMoveBps: vm.envOr("MAX_RECENTER_MOVE_BPS", uint256(500))
+                maxRecenterMoveBps: vm.envOr("MAX_RECENTER_MOVE_BPS", uint256(500)),
+                v3Pool: UNISWAP_V3_USDC_WETH_005,
+                edgeBps: vm.envOr("EDGE_BPS", uint256(4)),
+                premiumGas: vm.envOr("PREMIUM_GAS", uint256(1_300_000)),
+                swapGasReserve: vm.envOr("SWAP_GAS_RESERVE", uint256(5_000_000))
             })
         );
         uint160 flags = uint160(

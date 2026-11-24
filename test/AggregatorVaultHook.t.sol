@@ -137,22 +137,26 @@ contract AggregatorVaultHookTest is AggregatorSetup {
     // Refusals  //
     //-----------//
 
-    function test_refuses_aSwapWithoutAReadingOfItsBlock() public {
-        // Two makers are silent: the reference has no quorum.
+    /// @dev Two makers are silent: the reference has no quorum, and nothing reverts. Uniswap v3 fills
+    /// the whole input and the pool's position does not move.
+    function test_noReading_aSwapOfABlockWithoutOneGoesToUniswapV3() public {
         makers[0].setSizeLimit(1);
         makers[1].setSizeLimit(1);
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoFreshPrice.selector)));
-        _swap(true, 1_800e6);
+        uint160 price = _poolPrice();
+        BalanceDelta delta = _swap(true, 1_800e6);
+        assertEq(_received(delta, true), _v3Out(true, 1_800e6));
+        assertEq(_poolPrice(), price);
+        assertEq(v3.swaps(), 1, "the quote moves nothing; the swap is one");
     }
 
     /// @dev A reading of an earlier block is not one.
-    function test_refuses_aSwapOnAnEarlierBlocksReading() public {
+    function test_noReading_aSwapOnAnEarlierBlocksReadingGoesToUniswapV3() public {
         _swap(true, 1_800e6);
         vm.roll(block.number + 1);
         makers[0].setSizeLimit(1);
         makers[1].setSizeLimit(1);
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoFreshPrice.selector)));
-        _swap(true, 1_800e6);
+        BalanceDelta delta = _swap(true, 1_800e6);
+        assertEq(_received(delta, true), _v3Out(true, 1_800e6));
     }
 
     function test_refuses_aSwapThatNamesItsOutput() public {
@@ -166,8 +170,10 @@ contract AggregatorVaultHookTest is AggregatorSetup {
     }
 
     function test_refuses_aMakerLegFromAnyoneButTheVault() public {
-        vm.expectRevert(CuratedVaultHook.OnlySelf.selector);
-        vault.makerLeg(address(makers[0]), currency0, currency1, 1, 0);
+        (bool ok, bytes memory ret) = address(vault)
+            .call(abi.encodeWithSelector(AggregatorLib.leg.selector, manager, address(makers[0]), currency0, currency1, 1, 0));
+        assertFalse(ok);
+        assertEq(bytes4(ret), CuratedVaultHook.OnlySelf.selector);
     }
 
     function test_refuses_beforeSwapFromAnyoneButThePoolManager() public {

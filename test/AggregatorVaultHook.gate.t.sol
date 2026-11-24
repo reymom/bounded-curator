@@ -237,16 +237,17 @@ contract AggregatorGateTest is AggregatorSetup {
 
     /// @dev The gate is open and no maker fills what the position cannot take. The position takes
     /// what its range holds; the rest would go to the PoolManager's own swap, which walks the price
-    /// through empty ticks to the swapper's limit. It reverts instead.
-    function test_gate_open_whatNeitherTheMakersNorTheRangeFill_reverts() public {
+    /// through empty ticks to the swapper's limit. The fresh path reverts instead, and Uniswap v3
+    /// fills the whole input.
+    function test_gate_open_whatNeitherTheMakersNorTheRangeFill_uniswapV3Fills() public {
         _setQuotes(MID + MID / 10_000, 2);
         for (uint256 i; i < MAKERS; ++i) {
             makers[i].setMode(MockMaker.Mode.SwapReverts);
         }
         uint160 price = _poolPrice();
 
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
-        _swap(false, 1_000_000 ether);
+        BalanceDelta delta = _swap(false, 1_000_000 ether);
+        assertEq(_received(delta, false), _v3Out(false, 1_000_000 ether));
         assertEq(_poolPrice(), price);
     }
 
@@ -258,19 +259,21 @@ contract AggregatorGateTest is AggregatorSetup {
         uint160 beyond = TickMath.getSqrtPriceAtTick(upper + 50);
         _setPoolPrice(beyond);
 
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
-        _swap(false, 1);
+        BalanceDelta delta = _swap(false, 1);
+        assertEq(_received(delta, false), _v3Out(false, 1));
         assertEq(_poolPrice(), beyond);
     }
 
-    /// @dev With the gate shut it reverts: the pool is not a fallback.
-    function test_gate_shut_noMakerQuotesTheSize_reverts() public {
+    /// @dev With the gate shut the pool is not a fallback: Uniswap v3 fills.
+    function test_gate_shut_noMakerQuotesTheSize_uniswapV3Fills() public {
         _setQuotes(MID - MID / 10_000, 2);
         for (uint256 i; i < MAKERS; ++i) {
             makers[i].setSizeLimit(1 ether);
         }
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
-        _swap(false, 2 ether);
+        uint160 price = _poolPrice();
+        BalanceDelta delta = _swap(false, 2 ether);
+        assertEq(_received(delta, false), _v3Out(false, 2 ether));
+        assertEq(_poolPrice(), price);
     }
 
     /// @dev Whatever the reference, the spread, the direction and the size: the position trades

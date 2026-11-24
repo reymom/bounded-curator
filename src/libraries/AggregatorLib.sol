@@ -21,12 +21,15 @@ import {PositionLib} from "./PositionLib.sol";
 import {IPriceReference} from "../interfaces/IPriceReference.sol";
 import {IPropAMM} from "../interfaces/IPropAMM.sol";
 
-/// @notice The one function of the hook the library calls back: a maker leg as a call the hook makes
-/// to itself, so that a leg that fails is undone on its own.
-interface IMakerLeg {
-    function makerLeg(address venue, Currency currencyIn, Currency currencyOut, uint256 amountIn, uint256 minAmountOut)
-        external
-        returns (uint256 paid);
+/// @notice The swap of a Uniswap v3 pool.
+interface IUniswapV3Swap {
+    function swap(
+        address recipient,
+        bool zeroForOne,
+        int256 amountSpecified,
+        uint160 sqrtPriceLimitX96,
+        bytes calldata data
+    ) external returns (int256 amount0, int256 amount1);
 }
 
 /// @title AggregatorLib
@@ -97,14 +100,20 @@ library AggregatorLib {
         uint256 dust1;
         int24 tickLower;
         int24 tickUpper;
+        address v3Pool;
+        uint256 edgeBps;
+        uint256 premiumGas;
+        uint256 gasReserve;
     }
 
     /// @notice What the vault passes on each call: its PoolManager and block reference, the swap
-    /// path's deployment values packed in one word (`pack`), and where its position is.
+    /// path's deployment values packed in one word (`pack`), the Uniswap v3 side's in another
+    /// (`packV3`), and where its position is.
     struct Vault {
         IPoolManager manager;
         BlockReference blockReference;
         uint256 aggregation;
+        uint256 v3Config;
         int24 tickLower;
         int24 tickUpper;
     }
@@ -137,6 +146,11 @@ library AggregatorLib {
     uint32 internal constant QUOTE_GAS = 72_000;
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q192 = 1 << 192;
+    /// @dev Where the hook records, transiently, that a swap of its own is in progress on Uniswap v3.
+    bytes32 internal constant V3_MODE_SLOT = bytes32(uint256(keccak256("AggregatorVaultHook.v3Mode")) - 1);
+    bytes32 internal constant V3_POOL_SLOT = bytes32(uint256(keccak256("AggregatorVaultHook.v3Pool")) - 1);
+    uint256 internal constant V3_QUOTING = 1;
+    uint256 internal constant V3_SWAPPING = 2;
 
     /// @notice The hook's part of a swap, as Uniswap's aggregator hooks report it.
     /// @dev The event of `IAggregatorHook` in Uniswap's v4-hooks-public (MIT), commit c45509f,
@@ -146,8 +160,30 @@ library AggregatorLib {
     /// @param swapFee The depositors' share charged on the hook's part, in hundredths of a basis point.
     event HookSwap(PoolId indexed poolId, address indexed sender, int256 amount0, int256 amount1, uint24 swapFee);
 
-    /// @notice The block has no reading of the price reference and one does not form.
+    /// @notice Which path filled a swap, and what Uniswap v3 would have paid for it.
+    /// @param fresh True when the makers and the pool's position filled it, false when Uniswap v3 did.
+    /// @param v3Quote What Uniswap v3's pool pays for the whole input, at the swap's own state.
+    event PathFilled(PoolId indexed poolId, address indexed sender, bool fresh, uint256 v3Quote);
+
+    /// @notice The block has no reading of the price reference and one does not form. Only inside
+    /// the fresh path, where it sends the swap to Uniswap v3.
     error NoFreshPrice();
+    /// @notice The fresh path was to be tried with less gas left than `gasReserve`.
+    error GasReserveNotMet(uint256 gasLeft, uint256 gasReserve);
+    /// @notice The fresh path pays the swapper no more than Uniswap v3 would.
+    error NotBetterThanV3(uint256 net, uint256 v3Quote);
+    /// @notice Uniswap v3's pool did not answer the quote as a quote.
+    error V3QuoteFailed();
+    /// @notice Uniswap v3's pool cannot take the whole input within the swapper's price limit.
+    error V3CannotFill(uint256 filled, uint256 wanted);
+    /// @notice What the PoolManager credited or debited the vault for the Uniswap v3 leg is not
+    /// what the pool said it paid.
+    error V3Shortfall(uint256 credited, uint256 paid);
+    /// @notice The callback of Uniswap v3's swap came from another contract or outside the vault's swap.
+    error UnauthorizedV3Callback();
+    error UnexpectedV3Deltas();
+    /// @notice How the callback answers a quote: the amounts the pool asked to settle.
+    error QuoteRevert(int256 amount0Delta, int256 amount1Delta);
     /// @notice The swap names its output. Only swaps of an exact input are filled.
     error ExactOutputNotSupported();
     error AmountTooLarge();
@@ -185,30 +221,68 @@ library AggregatorLib {
         return "";
     }
 
-    /// @notice Fills what the makers take of an exact-input swap and leaves the rest to the pool.
-    /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. What it returns
-    /// closes the vault's balance at the PoolManager: the input the makers took, the output they
-    /// paid in less the depositors' share, which is donated here. The PoolManager swaps the input
-    /// left over against the pool's liquidity, under the swapper's price limit.
+    /// @notice Fills an exact-input swap, in `beforeSwap`: from the makers and the pool's own
+    /// liquidity when that pays the swapper more than Uniswap v3 does, and from Uniswap v3 otherwise.
+    /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. First Uniswap v3's
+    /// price for the whole input is taken, `quote`. The fresh path is tried only when the swap is
+    /// large enough to pay for its gas at this transaction's gas price (`_worthTrying`), and then
+    /// only with `gasReserve` left, so that a gas limit estimated on a block whose makers are
+    /// stale is enough for one whose makers are fresh. The fresh path runs in a call the hook makes
+    /// to itself (`fresh`): when it reverts for any reason, including that its total does not
+    /// beat `quote`, everything in it is undone and the whole input goes to Uniswap v3.
+    /// What it returns closes the vault's balance at the PoolManager: the input the hook's part
+    /// took, and the output it paid in less the depositors' share, which is donated.
     /// @param sender The swapper, as the PoolManager names it.
     /// @return specified The input the hook's part took, which the PoolManager takes off the swap.
-    /// @return unspecified The output the hook's part owes the swapper, negative: what the makers
-    /// paid less the depositors' share.
+    /// @return unspecified The output the hook's part owes the swapper, negative.
     function fill(Vault memory v, PoolKey calldata key, address sender, SwapParams calldata params)
         external
         returns (int128 specified, int128 unspecified)
     {
-        return _fill(_config(v), key, sender, params);
+        Config memory c = _config(v);
+        if (params.amountSpecified >= 0) revert ExactOutputNotSupported();
+        uint256 amountIn = uint256(-params.amountSpecified);
+        if (amountIn > MAX_AMOUNT) revert AmountTooLarge();
+        bool zeroForOne = params.zeroForOne;
+        uint256 quote = _quoteV3(c, zeroForOne, amountIn, _v3Limit(params));
+
+        Currency currencyIn = zeroForOne ? key.currency0 : key.currency1;
+        if (_worthTrying(c, currencyIn, amountIn, quote)) {
+            if (gasleft() < c.gasReserve) revert GasReserveNotMet(gasleft(), c.gasReserve);
+            (bool ok, uint256 first, uint256 second) = _callSelf(
+                abi.encodeWithSelector(AggregatorLib.freshFill.selector, v, key, sender, params, quote), gasleft()
+            );
+            if (ok) {
+                emit PathFilled(key.toId(), sender, true, quote);
+                return (int128(int256(first)), int128(int256(second)));
+            }
+        }
+        (specified, unspecified) = _fillV3(c, key, sender, params, amountIn);
+        emit PathFilled(key.toId(), sender, false, quote);
     }
 
-    function _fill(Config memory c, PoolKey calldata key, address sender, SwapParams calldata params)
+    /// @notice The fresh path of `fill`: the makers' dust sales and the reading they wake, the part
+    /// the pool's position takes, and the rest from the makers, and a check that the swapper ends
+    /// with more than `quote`, Uniswap v3's output for the whole input.
+    /// @dev Runs as a call the hook makes to itself, which its fallback passes on to this function
+    /// (the hook is at the size limit, so it has no function of its own for it), and reverts when no reading forms,
+    /// when no maker fills the rest at no less than what `quote` needs, or when the total does not
+    /// beat `quote`. The position's part trades after `beforeSwap`, in the PoolManager's own swap, and
+    /// counts here at its exact output (`_curvePart`). The total is checked after the depositors'
+    /// share is rounded down, so the swapper's output is at least `quote` plus one.
+    function freshFill(Vault memory v, PoolKey calldata key, address sender, SwapParams calldata params, uint256 quote)
+        external
+        returns (int128 specified, int128 unspecified)
+    {
+        return _fresh(_config(v), key, sender, params, quote);
+    }
+
+    function _fresh(Config memory c, PoolKey calldata key, address sender, SwapParams calldata params, uint256 quote)
         private
         returns (int128 specified, int128 unspecified)
     {
-        if (params.amountSpecified >= 0) revert ExactOutputNotSupported();
         Fill memory f;
         f.rest = uint256(-params.amountSpecified);
-        if (f.rest > MAX_AMOUNT) revert AmountTooLarge();
         (f.currencyIn, f.currencyOut) =
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
 
@@ -221,12 +295,26 @@ library AggregatorLib {
 
         uint256 toMaker = f.rest
             - _curvePart(c, poolId, params, f, reading, ranked.amountsOut.length == 0 ? 0 : ranked.amountsOut[0]);
-        if (toMaker != 0) _makerPart(c, f, ranked, toMaker, _limitFloor(params, toMaker, f.shareBps));
+        if (toMaker != 0) {
+            uint256 floor = _limitFloor(params, toMaker, f.shareBps);
+            uint256 needed = _floorForQuote(f, quote);
+            _makerPart(c, f, ranked, toMaker, needed > floor ? needed : floor);
+        }
         if (f.makerOut > MAX_AMOUNT) revert AmountTooLarge();
+        uint256 net = f.makerOut - f.makerOut * f.shareBps / BPS + f.curveOut;
+        if (net <= quote) revert NotBetterThanV3(net, quote);
+        return _close(c, key, sender, params.zeroForOne, f);
+    }
 
+    /// @dev Donates the depositors' share and returns the delta that closes the vault's balance at
+    /// the PoolManager, and the `HookSwap` event.
+    function _close(Config memory c, PoolKey calldata key, address sender, bool zeroForOne, Fill memory f)
+        private
+        returns (int128 specified, int128 unspecified)
+    {
         uint256 share = f.makerOut * f.shareBps / BPS;
         if (share != 0) {
-            (uint256 share0, uint256 share1) = params.zeroForOne ? (uint256(0), share) : (share, uint256(0));
+            (uint256 share0, uint256 share1) = zeroForOne ? (uint256(0), share) : (share, uint256(0));
             c.manager.donate(key, share0, share1, "");
         }
 
@@ -238,8 +326,194 @@ library AggregatorLib {
         specified = int128(uint128(f.makerIn));
         unspecified = -int128(uint128(owed));
         (int256 amount0, int256 amount1) =
-            params.zeroForOne ? (-int256(f.makerIn), int256(owed)) : (int256(owed), -int256(f.makerIn));
-        emit HookSwap(poolId, sender, amount0, amount1, uint24(f.shareBps * 100));
+            zeroForOne ? (-int256(f.makerIn), int256(owed)) : (int256(owed), -int256(f.makerIn));
+        emit HookSwap(key.toId(), sender, amount0, amount1, uint24(f.shareBps * 100));
+    }
+
+    /// @dev A call the vault makes to itself, with at most `gas_`: the hook's fallback passes it to the
+    /// library function whose selector `data` starts with, and only the vault itself may make it.
+    /// What it returns is read as two words and no more, and nothing of a revert is copied, so a
+    /// call that fails costs what it burned and no more.
+    /// @return ok Whether the call succeeded and returned at least one word.
+    function _callSelf(bytes memory data, uint256 gas_) private returns (bool ok, uint256 first, uint256 second) {
+        assembly ("memory-safe") {
+            let out := mload(0x40)
+            ok := call(gas_, address(), 0, add(data, 32), mload(data), out, 64)
+            if lt(returndatasize(), 32) { ok := 0 }
+            first := mload(out)
+            second := mload(add(out, 32))
+        }
+    }
+
+    /// @dev The least the makers' leg must pay so that the swapper receives more than `quote`: what
+    /// the sales already paid and the position's exact output count, the depositors' share comes off
+    /// the makers' total, and the sum rounds up so that rounding the share down cannot undo it.
+    function _floorForQuote(Fill memory f, uint256 quote) private pure returns (uint256) {
+        uint256 target = quote + 1;
+        if (target <= f.curveOut) return 0;
+        uint256 gross = FullMath.mulDivRoundingUp(target - f.curveOut, BPS, BPS - f.shareBps);
+        return gross > f.makerOut ? gross - f.makerOut : 0;
+    }
+
+    /// @dev Whether the swap is large enough to pay for the fresh path at this transaction's gas
+    /// price: its value in wei times `edgeBps` against `premiumGas` at `tx.gasprice`. The value is
+    /// the input when it is the reference's base token (WETH) and Uniswap v3's output for it
+    /// otherwise.
+    function _worthTrying(Config memory c, Currency currencyIn, uint256 amountIn, uint256 quote)
+        private
+        view
+        returns (bool)
+    {
+        uint256 notional = Currency.unwrap(currencyIn) == c.blockReference.base() ? amountIn : quote;
+        return notional * c.edgeBps / BPS >= c.premiumGas * tx.gasprice;
+    }
+
+    //-----------------//
+    // Uniswap v3 leg  //
+    //-----------------//
+
+    /// @dev The swapper's price limit as Uniswap v3 takes it, which must lie strictly inside its
+    /// bounds: a limit outside them is the bound.
+    function _v3Limit(SwapParams calldata params) private pure returns (uint160 limit) {
+        limit = params.sqrtPriceLimitX96;
+        if (params.zeroForOne) {
+            if (limit <= TickMath.MIN_SQRT_PRICE) limit = TickMath.MIN_SQRT_PRICE + 1;
+        } else if (limit >= TickMath.MAX_SQRT_PRICE) {
+            limit = TickMath.MAX_SQRT_PRICE - 1;
+        }
+    }
+
+    /// @dev What Uniswap v3 pays for `amountIn`, taken by the revert-quote pattern: a swap whose
+    /// callback reverts with the amounts it was asked to settle, so nothing moves. The same pattern
+    /// as `_quoteViaPoolCallRevertData` of `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT),
+    /// commit c45509f, src/aggregator-hooks/implementations/UniswapV3/UniswapV3Aggregator.sol.
+    /// Reverts when the pool cannot take the whole input within `limit`.
+    function _quoteV3(Config memory c, bool zeroForOne, uint256 amountIn, uint160 limit)
+        private
+        returns (uint256 out)
+    {
+        _setV3Mode(c.v3Pool, V3_QUOTING);
+        (bool success, bytes memory ret) =
+            c.v3Pool.call(abi.encodeCall(IUniswapV3Swap.swap, (address(this), zeroForOne, int256(amountIn), limit, "")));
+        _setV3Mode(address(0), 0);
+        if (success || ret.length != 68 || bytes4(ret) != QuoteRevert.selector) revert V3QuoteFailed();
+        int256 amount0;
+        int256 amount1;
+        assembly ("memory-safe") {
+            amount0 := mload(add(ret, 36))
+            amount1 := mload(add(ret, 68))
+        }
+        (int256 paidIn, int256 paidOut) = zeroForOne ? (amount0, amount1) : (amount1, amount0);
+        if (paidIn != int256(amountIn) || paidOut > 0) revert V3CannotFill(uint256(paidIn), amountIn);
+        return uint256(-paidOut);
+    }
+
+    /// @dev Gives the whole input to Uniswap v3 and returns the delta that takes it off the swap, so
+    /// the PoolManager's own swap trades nothing and the pool's position does not move. The pool
+    /// sends its output to the PoolManager, which is synced for it first, and takes its input from
+    /// the PoolManager in the callback (`v3Callback`). What the PoolManager credited to the vault
+    /// and what it was debited are measured, not taken from the pool's word. The take and settle
+    /// follow `_conductSwap` of `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT), commit
+    /// c45509f, src/aggregator-hooks/implementations/UniswapV3/UniswapV3Aggregator.sol.
+    /// No depositors' share is taken: Uniswap v3's own liquidity providers are paid by its fee.
+    function _fillV3(
+        Config memory c,
+        PoolKey calldata key,
+        address sender,
+        SwapParams calldata params,
+        uint256 amountIn
+    ) private returns (int128 specified, int128 unspecified) {
+        bool zeroForOne = params.zeroForOne;
+        (Currency currencyIn, Currency currencyOut) =
+            zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+        int256 inBefore = c.manager.currencyDelta(address(this), currencyIn);
+        int256 outBefore = c.manager.currencyDelta(address(this), currencyOut);
+        uint256 out = _swapOnV3(c, key, zeroForOne, amountIn, _v3Limit(params));
+        _checkCredited(c, currencyIn, currencyOut, inBefore, outBefore, amountIn, out);
+        specified = int128(uint128(amountIn));
+        unspecified = -int128(uint128(out));
+        (int256 delta0, int256 delta1) =
+            zeroForOne ? (-int256(amountIn), int256(out)) : (int256(out), -int256(amountIn));
+        emit HookSwap(key.toId(), sender, delta0, delta1, 0);
+    }
+
+    /// @dev The swap on Uniswap v3, which sends its output to the PoolManager and takes its input
+    /// from it in the callback, and the settlement of the output. Returns what the pool says it paid.
+    function _swapOnV3(Config memory c, PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint160 limit)
+        private
+        returns (uint256 out)
+    {
+        bytes memory data = abi.encode(c.manager, key.currency0, key.currency1);
+        c.manager.sync(zeroForOne ? key.currency1 : key.currency0);
+        _setV3Mode(c.v3Pool, V3_SWAPPING);
+        (int256 amount0, int256 amount1) =
+            IUniswapV3Swap(c.v3Pool).swap(address(c.manager), zeroForOne, int256(amountIn), limit, data);
+        _setV3Mode(address(0), 0);
+        (int256 paidIn, int256 paidOut) = zeroForOne ? (amount0, amount1) : (amount1, amount0);
+        if (paidIn != int256(amountIn) || paidOut > 0) revert V3CannotFill(uint256(paidIn), amountIn);
+        out = uint256(-paidOut);
+        if (out > MAX_AMOUNT) revert AmountTooLarge();
+        c.manager.settle();
+    }
+
+    /// @dev The vault's balance at the PoolManager moved by the input taken and the output paid in,
+    /// exactly: what the PoolManager says, not what the pool did.
+    function _checkCredited(
+        Config memory c,
+        Currency currencyIn,
+        Currency currencyOut,
+        int256 inBefore,
+        int256 outBefore,
+        uint256 amountIn,
+        uint256 out
+    ) private view {
+        uint256 credited = uint256(c.manager.currencyDelta(address(this), currencyOut) - outBefore);
+        if (credited != out || c.manager.currencyDelta(address(this), currencyIn) != inBefore - int256(amountIn)) {
+            revert V3Shortfall(credited, out);
+        }
+    }
+
+    /// @notice The callback of Uniswap v3's swap, which the hook passes on to this function. Called
+    /// by the pool only, and only inside a swap of the vault's own. While quoting it reverts with
+    /// the amounts; while swapping it pays the pool what it is owed from the PoolManager.
+    /// @dev `data` is what `_swapOnV3` passed the pool: the PoolManager and the two currencies.
+    /// The input is taken from the PoolManager straight to the pool, as `_processCallback` of
+    /// `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT), commit c45509f,
+    /// src/aggregator-hooks/implementations/UniswapV3/UniswapV3Aggregator.sol, does.
+    function uniswapV3SwapCallback(int256 amount0Delta, int256 amount1Delta, bytes calldata data) external {
+        uint256 mode = _v3Mode();
+        if (mode == 0 || msg.sender != _v3PoolInProgress()) revert UnauthorizedV3Callback();
+        if (mode == V3_QUOTING) revert QuoteRevert(amount0Delta, amount1Delta);
+        (IPoolManager manager, Currency currency0, Currency currency1) =
+            abi.decode(data, (IPoolManager, Currency, Currency));
+        if (amount0Delta > 0) manager.take(currency0, msg.sender, uint256(amount0Delta));
+        else if (amount1Delta > 0) manager.take(currency1, msg.sender, uint256(amount1Delta));
+        else revert UnexpectedV3Deltas();
+    }
+
+    /// @dev Records, transiently, that a swap of the vault's own is in progress on Uniswap v3 and
+    /// which pool it is on, or clears it.
+    function _setV3Mode(address pool, uint256 mode) private {
+        bytes32 slot = V3_MODE_SLOT;
+        bytes32 poolSlot = V3_POOL_SLOT;
+        assembly ("memory-safe") {
+            tstore(slot, mode)
+            tstore(poolSlot, pool)
+        }
+    }
+
+    function _v3Mode() private view returns (uint256 mode) {
+        bytes32 slot = V3_MODE_SLOT;
+        assembly ("memory-safe") {
+            mode := tload(slot)
+        }
+    }
+
+    function _v3PoolInProgress() private view returns (address pool) {
+        bytes32 slot = V3_POOL_SLOT;
+        assembly ("memory-safe") {
+            pool := tload(slot)
+        }
     }
 
     /// @notice Whether the hook can be expected to fill swaps: the pool has liquidity in range and
@@ -331,6 +605,27 @@ library AggregatorLib {
         return lpShareBps | legGas << 16 | dust0 << 40 | dust1 << 128 | poolBound << 216 | maxMoveBps << 240;
     }
 
+    /// @notice The Uniswap v3 side's deployment values in one word: the pool's address in the low 160
+    /// bits, then 16 bits of `edgeBps` and 24 bits each of `premiumGas` and `gasReserve`.
+    /// @dev Reverts when a value does not fit.
+    function packV3(address v3Pool, uint256 edgeBps, uint256 premiumGas, uint256 gasReserve)
+        internal
+        pure
+        returns (uint256)
+    {
+        if (edgeBps >= 1 << 16 || premiumGas >= 1 << 24 || gasReserve >= 1 << 24) revert AmountTooLarge();
+        return uint256(uint160(v3Pool)) | edgeBps << 160 | premiumGas << 176 | gasReserve << 200;
+    }
+
+    /// @notice The values of `packV3`, apart again.
+    function unpackV3(uint256 v3Config)
+        external
+        pure
+        returns (address v3Pool, uint256 edgeBps, uint256 premiumGas, uint256 gasReserve)
+    {
+        return (address(uint160(v3Config)), uint16(v3Config >> 160), uint24(v3Config >> 176), uint24(v3Config >> 200));
+    }
+
     /// @notice The values of `pack`, apart again.
     function unpack(uint256 aggregation)
         external
@@ -361,6 +656,10 @@ library AggregatorLib {
         c.legGas = uint24(v.aggregation >> 16);
         c.dust0 = uint88(v.aggregation >> 40);
         c.dust1 = uint88(v.aggregation >> 128);
+        c.v3Pool = address(uint160(v.v3Config));
+        c.edgeBps = uint16(v.v3Config >> 160);
+        c.premiumGas = uint24(v.v3Config >> 176);
+        c.gasReserve = uint24(v.v3Config >> 200);
     }
 
     /// @dev The block reference's last reading, emptied when it is older than `LIVE_BLOCKS`.
@@ -414,23 +713,43 @@ library AggregatorLib {
         if (makerOut > MAX_AMOUNT) makerOut = 0;
         uint160 end = _indifference(params.zeroForOne, f.rest, makerOut * (BPS - f.shareBps) / BPS, swapFee);
         uint160 limit = params.sqrtPriceLimitX96;
+        // Where the PoolManager's own swap stops if it is given more than the range holds: the near
+        // edge of the range, or the swapper's limit.
+        uint160 stop;
         if (params.zeroForOne) {
             uint160 lower = TickMath.getSqrtPriceAtTick(c.tickLower);
             if (start > TickMath.getSqrtPriceAtTick(c.tickUpper)) start = TickMath.getSqrtPriceAtTick(c.tickUpper);
             if (end < lower) end = lower;
             if (end < limit) end = limit;
             if (end >= start) return 0;
+            stop = lower < limit ? limit : lower;
         } else {
             uint160 upper = TickMath.getSqrtPriceAtTick(c.tickUpper);
             if (start < TickMath.getSqrtPriceAtTick(c.tickLower)) start = TickMath.getSqrtPriceAtTick(c.tickLower);
             if (end > upper) end = upper;
             if (end > limit) end = limit;
             if (end <= start) return 0;
+            stop = upper > limit ? limit : upper;
         }
-        uint256 amountIn;
-        (, amountIn, f.curveOut, makerOut) = SwapMath.computeSwapStep(start, end, liquidity, -int256(f.rest), swapFee);
-        // `makerOut` holds the step's fee here.
-        return amountIn + makerOut;
+        return _curveStep(f, start, end, stop, liquidity, swapFee);
+    }
+
+    /// @dev The input the position takes to move the price from `start` to `end`, or the rest of
+    /// the swap if that is less, and sets `f.curveOut` to what the PoolManager's own swap pays for
+    /// it. That swap is given this input and no more, so it may stop a rounding short of `end`: the
+    /// output counted is that of the step it takes, from `start` towards `stop`.
+    function _curveStep(
+        Fill memory f,
+        uint160 start,
+        uint160 end,
+        uint160 stop,
+        uint128 liquidity,
+        uint24 swapFee
+    ) private pure returns (uint256 part) {
+        (, uint256 amountIn,, uint256 feeAmount) =
+            SwapMath.computeSwapStep(start, end, liquidity, -int256(f.rest), swapFee);
+        part = amountIn + feeAmount;
+        (,, f.curveOut,) = SwapMath.computeSwapStep(start, stop, liquidity, -int256(part), swapFee);
     }
 
     /// @dev The pool's price and the fee the PoolManager's swap charges on the input: the pool's,
@@ -553,15 +872,23 @@ library AggregatorLib {
             uint256 minAmountOut = FullMath.mulDiv(ranked.amountsOut[i], amountIn, f.rest);
             // The quotes only fall from here: one worse than the swapper's price limit is not asked for.
             if (minAmountOut < floor || minAmountOut == 0) break;
-            try IMakerLeg(address(this)).makerLeg{gas: c.legGas}(
-                ranked.venues[i], f.currencyIn, f.currencyOut, amountIn, minAmountOut
-            ) returns (
-                uint256 paid
-            ) {
+            (bool ok, uint256 paid,) = _callSelf(
+                abi.encodeWithSelector(
+                    AggregatorLib.leg.selector,
+                    c.manager,
+                    ranked.venues[i],
+                    f.currencyIn,
+                    f.currencyOut,
+                    amountIn,
+                    minAmountOut
+                ),
+                c.legGas
+            );
+            if (ok) {
                 f.makerIn += amountIn;
                 f.makerOut += paid;
                 return;
-            } catch {}
+            }
         }
         revert NoMakerFill();
     }

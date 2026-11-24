@@ -146,15 +146,20 @@ contract AggregatorAttacksTest is AggregatorSetup {
         assertEq(delta.amount1(), int256(_net(amountIn * 1e18 / makers[0].ask())));
     }
 
-    function test_wake_noReadingAfterTheDust_revertsAndTheDustIsUndone() public {
+    function test_wake_noReadingAfterTheDust_theDustIsUndoneAndUniswapV3Fills() public {
         // Three makers stop quoting once they are asked: the dust is sold and no reference forms.
         for (uint256 i; i < 3; ++i) {
             makers[i].setSizeLimit(DUST0);
         }
         uint256 held = token0.balanceOf(address(makers[0]));
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoFreshPrice.selector)));
-        _swap(true, 1_800e6);
-        assertEq(token0.balanceOf(address(makers[0])), held);
+        uint160 price = _poolPrice();
+        BalanceDelta delta = _swap(true, 1_800e6);
+        assertEq(token0.balanceOf(address(makers[0])), held, "the dust sale was undone");
+        assertEq(_swapsOf(0, MAKERS), 0);
+        assertEq(_received(delta, true), _v3Out(true, 1_800e6), "Uniswap v3 paid for the whole input");
+        assertEq(_poolPrice(), price);
+        (bool ok,) = blockRef.stored();
+        assertFalse(ok, "the reading formed in the undone call is gone");
     }
 
     //-----------------//
@@ -326,7 +331,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
             abi.encodeCall(vault.deposit, (1e6, type(uint256).max, type(uint256).max, address(this))),
             abi.encodeCall(vault.withdraw, (1, 0, 0, address(this))),
             abi.encodeCall(vault.recenter, ()),
-            abi.encodeCall(vault.makerLeg, (address(makers[0]), currency1, currency0, 1 ether, 0)),
+            abi.encodeWithSelector(AggregatorLib.leg.selector, manager, address(makers[0]), currency1, currency0, 1 ether, 0),
             abi.encodeCall(vault.beforeSwap, (address(this), poolKey, SwapParams(false, -1 ether, 0), ""))
         ];
         bytes4[5] memory errors = [
@@ -363,28 +368,32 @@ contract AggregatorAttacksTest is AggregatorSetup {
     //--------------------------//
 
     /// @dev The makers are below the pool, in the reference's terms, so a sale of currency1 would
-    /// move the pool towards the mid: the gate is shut and the pool is not a fallback.
-    function test_noFill_gateShut_reverts() public {
+    /// move the pool towards the mid: the gate is shut and the pool is not a fallback. Uniswap v3
+    /// fills the swap.
+    function test_noFill_gateShut_uniswapV3Fills() public {
         _setMid(MID - MID / 1_000);
         _readFirst();
         for (uint256 i; i < MAKERS; ++i) {
             makers[i].setMode(MockMaker.Mode.SwapReverts);
         }
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
-        _swap(false, 1 ether);
+        uint160 price = _poolPrice();
+        BalanceDelta delta = _swap(false, 1 ether);
+        assertEq(_received(delta, false), _v3Out(false, 1 ether));
+        assertEq(_poolPrice(), price);
     }
 
     /// @dev The position takes what pays the swapper more than the makers. The rest is the makers'
-    /// and is not left to the pool, so with every maker asked failing the swap reverts, gate open or not.
-    function test_noFill_gateOpen_whatThePositionDoesNotTakeReverts() public {
+    /// and is not left to the pool, so with every maker asked failing the fresh path reverts, gate
+    /// open or not, and the whole swap goes to Uniswap v3 with the position untouched.
+    function test_noFill_gateOpen_whatThePositionDoesNotTakeGoesToUniswapV3() public {
         _setMid(MID + MID / 10_000);
         _readFirst();
         for (uint256 i; i < MAKERS; ++i) {
             makers[i].setMode(MockMaker.Mode.SwapReverts);
         }
         uint160 price = _poolPrice();
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
-        _swap(false, 1 ether);
+        BalanceDelta delta = _swap(false, 1 ether);
+        assertEq(_received(delta, false), _v3Out(false, 1 ether));
         assertEq(_poolPrice(), price);
     }
 
@@ -426,16 +435,17 @@ contract AggregatorAttacksTest is AggregatorSetup {
     //-------------------//
 
     /// @dev The swapper accepts the pool's price plus 5 bps at most. The makers are 20 bps worse:
-    /// their part is not filled, and with the gate shut the swap reverts. Without the limit it fills.
+    /// their part is not filled, and with the gate shut the swap goes to Uniswap v3 (whose mock
+    /// takes any limit). Without the limit the makers fill.
     function test_priceLimit_aMakersPartOutsideTheLimitIsNotFilled() public {
         _setMid(MID - MID / 500);
         _readFirst();
         uint160 limit = vault.referenceSqrtPriceX96(MID - MID / 2_000);
         assertGt(limit, _poolPrice());
 
-        vm.expectRevert(_hookRevert(abi.encodeWithSelector(AggregatorLib.NoMakerFill.selector)));
         _swap(false, 1 ether, limit);
         assertEq(_swapsOf(0, MAKERS), 0);
+        assertEq(v3.swaps(), 1);
 
         _swap(false, 1 ether);
         assertEq(makers[0].swaps(), 1);
@@ -547,13 +557,13 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
     function test_deployment_refusesALegThatOutlastsTheReadFloor_aShareAboveTheCap_zeroDust() public {
         uint256 bound = uint256(int256(RECENTER_POOL_BOUND));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
-        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1, bound, MAX_RECENTER_MOVE_BPS));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0, bound, MAX_RECENTER_MOVE_BPS));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, 0, MAX_RECENTER_MOVE_BPS));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, bound, 0));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, 0, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, bound, 0, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
     }
 
     function _refused(AggregatorVaultHook.Aggregation memory a) internal {
