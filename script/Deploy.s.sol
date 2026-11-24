@@ -68,8 +68,7 @@ contract Deploy is Script {
         address deployer = msg.sender;
         vm.startBroadcast(deployer);
         address given = vm.envOr("REFERENCE", address(0));
-        PropAmmReference priceReference =
-            given == address(0) ? deployAggregatorReference() : PropAmmReference(given);
+        PropAmmReference priceReference = given == address(0) ? deployAggregatorReference() : PropAmmReference(given);
         (blockReference, hook) = deployAggregator(deployer, priceReference);
         vm.stopBroadcast();
     }
@@ -162,6 +161,12 @@ contract Deploy is Script {
         if (broadcasting) vm.startBroadcast(msg.sender);
     }
 
+    /// @dev An environment value of the aggregator's deployment, or `fallback_`. A function so that a
+    /// test can set these without the process-wide environment, which parallel tests share.
+    function _envUint(string memory name, uint256 fallback_) internal view virtual returns (uint256) {
+        return vm.envOr(name, fallback_);
+    }
+
     /// @dev The aggregator vault's address carries the vault's two permissions, `beforeSwap` and
     /// its return delta. It recentres on ranges of `RECENTER_HALF_WIDTH` (default `halfWidth`)
     /// once the reference has moved `RECENTER_MIN_DRIFT` (default half of it).
@@ -170,8 +175,8 @@ contract Deploy is Script {
         returns (AggregatorVaultHook hook)
     {
         uint256 minReadGas = BlockReference(address(params.priceReference)).minReadGas();
-        int24 recenterHalfWidth = int24(int256(vm.envOr("RECENTER_HALF_WIDTH", uint256(int256(halfWidth)))));
-        uint256 minDrift = vm.envOr("RECENTER_MIN_DRIFT", uint256(int256(recenterHalfWidth / 2)));
+        int24 recenterHalfWidth = int24(int256(_envUint("RECENTER_HALF_WIDTH", uint256(int256(halfWidth)))));
+        uint256 minDrift = _envUint("RECENTER_MIN_DRIFT", uint256(int256(recenterHalfWidth / 2)));
         bytes memory constructorArgs = abi.encode(
             params,
             recenterHalfWidth,
@@ -181,12 +186,12 @@ contract Deploy is Script {
                 legGas: vm.envOr("LEG_GAS", uint256(500_000)),
                 dust0: vm.envOr("DUST_USDC", uint256(0.1e6)),
                 dust1: vm.envOr("DUST_WETH", uint256(0.00005 ether)),
-                recenterPoolBound: vm.envOr("RECENTER_POOL_BOUND", minDrift),
+                recenterPoolBound: _envUint("RECENTER_POOL_BOUND", minDrift),
                 maxRecenterMoveBps: vm.envOr("MAX_RECENTER_MOVE_BPS", uint256(500)),
                 v3Pool: UNISWAP_V3_USDC_WETH_005,
                 edgeBps: vm.envOr("EDGE_BPS", uint256(4)),
                 premiumGas: vm.envOr("PREMIUM_GAS", uint256(1_300_000)),
-                swapGasReserve: vm.envOr("SWAP_GAS_RESERVE", minReadGas + 2_050_000)
+                swapGasReserve: _envUint("SWAP_GAS_RESERVE", minReadGas + 2_050_000)
             })
         );
         uint160 flags = uint160(

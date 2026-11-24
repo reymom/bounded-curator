@@ -33,6 +33,19 @@ interface IV4Quoter {
         returns (uint256 amountOut, uint256 gasEstimate);
 }
 
+/// @dev The deployment script with the run's recentre parameters: the half-width the range is placed
+/// with differs from the initial one, so the first recentre is due whatever the market did since the
+/// deployment. They are not in the process's environment, which the other fork tests share.
+contract LiveDeploy is Deploy {
+    function _envUint(string memory name, uint256 fallback_) internal view override returns (uint256) {
+        bytes32 hash = keccak256(bytes(name));
+        if (hash == keccak256("RECENTER_HALF_WIDTH")) return 300;
+        if (hash == keccak256("RECENTER_MIN_DRIFT")) return 0;
+        if (hash == keccak256("RECENTER_POOL_BOUND")) return 300;
+        return super._envUint(name, fallback_);
+    }
+}
+
 /// @notice The first mainnet run of the aggregator vault, step by step, on a fork at the block Titan
 /// built on the state of `titan_26478532.json`: the stack as `runAggregator` deploys it (with the
 /// wallet's budget and the recentre parameters of the run), the deposit, the recentre on a woken
@@ -58,7 +71,7 @@ contract AggregatorLiveForkTest is TitanFixture {
     uint256 constant WALLET_WETH = 4_752_912_175_719_735;
 
     Fixture fixture;
-    Deploy script;
+    LiveDeploy script;
     Swap swapper;
     BlockReference blockRef;
     AggregatorVaultHook vault;
@@ -67,13 +80,8 @@ contract AggregatorLiveForkTest is TitanFixture {
     function setUp() public {
         fixture = _loadFixture(vm.envOr("WAKE_FIXTURE", FIXTURE));
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
-        script = new Deploy();
+        script = new LiveDeploy();
         swapper = new Swap();
-        // The run's recentre parameters: the half-width the range is placed with differs from the
-        // initial one, so the first recentre is due whatever the market did since the deployment.
-        vm.setEnv("RECENTER_HALF_WIDTH", "300");
-        vm.setEnv("RECENTER_MIN_DRIFT", "0");
-        vm.setEnv("RECENTER_POOL_BOUND", "300");
         deal(USDC, WALLET, WALLET_USDC);
         deal(WETH, WALLET, WALLET_WETH);
         vm.deal(WALLET, 0.01 ether);
@@ -130,8 +138,7 @@ contract AggregatorLiveForkTest is TitanFixture {
         vm.startPrank(WALLET);
         IERC20(WETH).approve(address(blockRef), type(uint256).max);
         uint256 g = gasleft();
-        (bool ok, BlockReference.BlockReading memory r) =
-            blockRef.wakeAndRead(venues, true, dust, dust * 1700e6 / 1e18);
+        (bool ok, BlockReference.BlockReading memory r) = blockRef.wakeAndRead(venues, true, dust, dust * 1700e6 / 1e18);
         gasUsed = g - gasleft();
         vm.stopPrank();
         assertTrue(ok, "the reference formed after the wake");
