@@ -14,6 +14,7 @@ import {CuratedVaultHook} from "../src/CuratedVaultHook.sol";
 import {RecenteringVaultHook} from "../src/RecenteringVaultHook.sol";
 import {AggregatorLib} from "../src/libraries/AggregatorLib.sol";
 import {MockMaker} from "./mocks/MockMaker.sol";
+import {MockV3Pool} from "./mocks/MockV3Pool.sol";
 import {AggregatorSetup} from "./utils/AggregatorSetup.sol";
 import {VaultValue} from "./utils/VaultValue.sol";
 
@@ -331,7 +332,9 @@ contract AggregatorAttacksTest is AggregatorSetup {
             abi.encodeCall(vault.deposit, (1e6, type(uint256).max, type(uint256).max, address(this))),
             abi.encodeCall(vault.withdraw, (1, 0, 0, address(this))),
             abi.encodeCall(vault.recenter, ()),
-            abi.encodeWithSelector(AggregatorLib.leg.selector, manager, address(makers[0]), currency1, currency0, 1 ether, 0),
+            abi.encodeWithSelector(
+                AggregatorLib.leg.selector, manager, address(makers[0]), currency1, currency0, 1 ether, 0
+            ),
             abi.encodeCall(vault.beforeSwap, (address(this), poolKey, SwapParams(false, -1 ether, 0), ""))
         ];
         bytes4[5] memory errors = [
@@ -557,13 +560,183 @@ contract AggregatorAttacksTest is AggregatorSetup {
 
     function test_deployment_refusesALegThatOutlastsTheReadFloor_aShareAboveTheCap_zeroDust() public {
         uint256 bound = uint256(int256(RECENTER_POOL_BOUND));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, READ_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
-        _refused(AggregatorVaultHook.Aggregation(3, LEG_GAS, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, 0, DUST0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, 0, DUST1, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, 0, bound, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, 0, MAX_RECENTER_MOVE_BPS, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
-        _refused(AggregatorVaultHook.Aggregation(LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, bound, 0, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE));
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                READ_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                3,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                0,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                0,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                0,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, bound, 0, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE
+            )
+        );
+        // The Uniswap v3 side: no pool, a pool of other tokens or in another order, no edge, no
+        // premium, and a reserve that does not cover the block reference's read.
+        MockV3Pool swapped = new MockV3Pool(address(token1), address(token0), MID, 0);
+        MockV3Pool other = new MockV3Pool(address(token0), makeAddr("other token"), MID, 0);
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(0),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(swapped),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(other),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                0,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                0,
+                SWAP_GAS_RESERVE
+            )
+        );
+        _refused(
+            AggregatorVaultHook.Aggregation(
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                MAX_RECENTER_MOVE_BPS,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                READ_GAS
+            )
+        );
     }
 
     function _refused(AggregatorVaultHook.Aggregation memory a) internal {
