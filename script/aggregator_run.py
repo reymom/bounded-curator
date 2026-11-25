@@ -82,7 +82,7 @@ T_SWAP = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f"
 T_DONATE = "0x29ef05caaff9404b7cb6d1c0e9bbae9eaa7ab2541feba1a9c4248594c08156cb"
 T_READING = "0x2a5d68656c94060ee8d453b738f6c749ba34317698ab5225b68f5e13ecb15e7f"
 T_HOOKSWAP = "0x6150bb53cd76c5702d6074239fc7b6c2a5495d339eb122fdc06252f3efdbbc1b"
-T_PATHFILLED = None  # keccak256("PathFilled(bytes32,address,bool,uint256)"), computed on first use
+T_PATHFILLED = None  # keccak256("PathFilled(bytes32,address,uint8,uint256,uint256)"), computed on first use
 T_RECENTERED = None  # filled in by event_topic() on first use
 
 REGISTRY = "0xda7afeed021eafc1c1af9c362de477dad0396b81"
@@ -768,14 +768,17 @@ def verify(args):
 
     print("\npath (PathFilled of the vault, vault 2.1):")
     global T_PATHFILLED
-    T_PATHFILLED = T_PATHFILLED or sh(["cast", "keccak", "PathFilled(bytes32,address,bool,uint256)"])
+    T_PATHFILLED = T_PATHFILLED or sh(["cast", "keccak", "PathFilled(bytes32,address,uint8,uint256,uint256)"])
     filled = [lg for lg in logs if lg["address"].lower() == hook and lg["topics"][0] == T_PATHFILLED]
     for lg in filled:
-        fresh = int(word(lg["data"][2:], 0), 16) == 1
-        quote = int(word(lg["data"][2:], 1), 16)
-        print(f"  filled by {'the makers (a fresh reading of the block)' if fresh else 'Uniswap v3 (no fresh reading)'}")
-        print(f"  v3 quote for the whole input {unit(t_out, quote)}; swapper received {unit(t_out, out)} "
-              f"({(out - quote) / quote * 1e4:+.2f} bps against it)" if quote else "  v3 quote 0")
+        venue = int(word(lg["data"][2:], 0), 16)
+        fresh = venue == 0
+        v3_quote = int(word(lg["data"][2:], 1), 16)
+        v4_quote = int(word(lg["data"][2:], 2), 16)
+        quote = max(v3_quote, v4_quote)
+        print(f"  filled by {['the makers (a fresh reading of the block)', 'Uniswap v3 (no fresh reading)', 'the hookless Uniswap v4 pool (no fresh reading)'][venue]}")
+        print(f"  v3 quote {unit(t_out, v3_quote)}, v4 quote {unit(t_out, v4_quote)} for the whole input; swapper received {unit(t_out, out)} "
+              f"({(out - quote) / quote * 1e4:+.2f} bps against the better)" if quote else "  baseline quote 0")
         if fresh:
             print(f"  the makers' updates placed before the transaction are listed above "
                   f"({sum(1 for n in named if n in updated)} of {len(named)})")

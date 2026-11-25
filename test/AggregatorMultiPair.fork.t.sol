@@ -10,6 +10,7 @@ import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
@@ -96,6 +97,7 @@ contract SafeSwapRouter is IUnlockCallback {
 contract DeployPair is Deploy {
     string public pairName;
     uint256 public reserve;
+    bool public withoutV4;
 
     function setPair(string memory name) external {
         pairName = name;
@@ -105,11 +107,18 @@ contract DeployPair is Deploy {
         reserve = reserve_;
     }
 
+    /// @dev Deploy the pair without its hookless v4 venue, to measure what the second venue costs.
+    function setWithoutV4(bool without) external {
+        withoutV4 = without;
+    }
+
     function _pairName() internal view override returns (string memory) {
         return pairName;
     }
 
     function _envUint(string memory name, uint256 fallback_) internal view override returns (uint256) {
+        bytes32 id = keccak256(bytes(name));
+        if (withoutV4 && (id == keccak256("V4_FEE") || id == keccak256("V4_TICK_SPACING"))) return 0;
         if (reserve != 0 && keccak256(bytes(name)) == keccak256("SWAP_GAS_RESERVE")) return reserve;
         return super._envUint(name, fallback_);
     }
@@ -129,9 +138,11 @@ abstract contract MultiPairBase is TitanFixture {
     IPoolManager constant MANAGER = IPoolManager(0x000000000004444c5dc75cB358380D2e3dE08A90);
     IV4QuoterMulti constant QUOTER = IV4QuoterMulti(0x52F0E24D1c21C8A0cB1e5a5dD6198556BD9E1203);
     bytes32 constant TRANSFER = keccak256("Transfer(address,address,uint256)");
-    bytes32 constant PATH_FILLED = keccak256("PathFilled(bytes32,address,bool,uint256)");
+    bytes32 constant PATH_FILLED = keccak256("PathFilled(bytes32,address,uint8,uint256,uint256)");
     uint256 constant GWEI = 1e9;
     uint256 constant Q96 = 1 << 96;
+    /// @dev The size of the trade that moves the hookless v4 pool against or for a swap in the tests.
+    uint256 constant V4_MOVE_USD = 1_000_000;
 
     Fixture fixture;
     DeployPair script;
@@ -149,6 +160,9 @@ abstract contract MultiPairBase is TitanFixture {
     address t1;
     address v3;
     uint256 deployed;
+    /// @dev The hookless v4 venue the constructor announced (`V4BaselineSet`): zero for none.
+    uint24 announcedFee;
+    int24 announcedSpacing;
 
     /// @dev What `_swapPM` reports.
     struct Result {
@@ -158,7 +172,9 @@ abstract contract MultiPairBase is TitanFixture {
         uint256 out;
         bool filled;
         bool fresh;
+        uint8 venue;
         uint256 quote;
+        uint256 v4Quote;
         uint256 makerTransfers;
     }
 
@@ -196,7 +212,18 @@ abstract contract MultiPairBase is TitanFixture {
         script.setReserve(reserve);
         info = script.pair();
         PropAmmReference ref = script.deployAggregatorReference();
+        vm.recordLogs();
         (blockRef, vault) = script.deployAggregator(address(script), ref);
+        (announcedFee, announcedSpacing) = (0, 0);
+        Vm.Log[] memory deployLogs = vm.getRecordedLogs();
+        for (uint256 i; i < deployLogs.length; ++i) {
+            if (
+                deployLogs[i].emitter == address(vault)
+                    && deployLogs[i].topics[0] == keccak256("V4BaselineSet(bytes32,uint24,int24)")
+            ) {
+                (announcedFee, announcedSpacing) = abi.decode(deployLogs[i].data, (uint24, int24));
+            }
+        }
         venues = ref.venues();
         key = vault.poolKey();
         (t0, t1) = (Currency.unwrap(key.currency0), Currency.unwrap(key.currency1));
@@ -299,6 +326,39 @@ abstract contract MultiPairBase is TitanFixture {
         out = uint256(-(zeroForOne ? a1 : a0));
     }
 
+    /// @dev The hookless v4 venue's key, or an empty key when the pair has none.
+    function _v4Key() internal view returns (PoolKey memory) {
+        return PoolKey(key.currency0, key.currency1, info.v4Fee, info.v4TickSpacing, IHooks(address(0)));
+    }
+
+    /// @dev What the hookless v4 pool pays for `amountIn`, by the V4 Quoter on its own pool: zero when the
+    /// pair has no such venue or the pool cannot answer.
+    function _v4Direct(bool zeroForOne, uint256 amountIn) internal returns (uint256 out) {
+        if (info.v4TickSpacing == 0) return 0;
+        try QUOTER.quoteExactInputSingle(
+            IV4QuoterMulti.QuoteExactSingleParams(_v4Key(), zeroForOne, uint128(amountIn), "")
+        ) returns (
+            uint256 quoted, uint256
+        ) {
+            return quoted;
+        } catch {
+            return 0;
+        }
+    }
+
+    /// @dev What each Uniswap venue pays for `amountIn` on the state the fork is in, and the better of
+    /// the two. A direct v3 swap moves that pool, so the caller restores the state afterwards.
+    function _pools(bool zeroForOne, uint256 amountIn) internal returns (uint256 v3Out, uint256 v4Out, uint256 best) {
+        v4Out = _v4Direct(zeroForOne, amountIn);
+        v3Out = _v3Direct(zeroForOne, amountIn);
+        best = v4Out > v3Out ? v4Out : v3Out;
+    }
+
+    /// @dev Which venue the vault should name for the baseline: Uniswap v3 on a tie.
+    function _baselineVenue(uint256 v3Out, uint256 v4Out) internal pure returns (uint8) {
+        return v4Out > v3Out ? 2 : 1;
+    }
+
     function _params(bool zeroForOne, uint256 amountIn) internal pure returns (SwapParams memory) {
         return SwapParams(
             zeroForOne, -int256(amountIn), zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
@@ -329,7 +389,10 @@ abstract contract MultiPairBase is TitanFixture {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(vault) && logs[i].topics[0] == PATH_FILLED) {
                 r.filled = true;
-                (r.fresh, r.quote) = abi.decode(logs[i].data, (bool, uint256));
+                uint8 venue;
+                (venue, r.quote, r.v4Quote) = abi.decode(logs[i].data, (uint8, uint256, uint256));
+                r.fresh = venue == 0;
+                r.venue = venue;
             }
             if (logs[i].emitter == tokenIn && logs[i].topics[0] == TRANSFER && logs[i].topics.length == 3) {
                 address to = address(uint160(uint256(logs[i].topics[2])));
@@ -362,7 +425,10 @@ abstract contract MultiPairBase is TitanFixture {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(vault) && logs[i].topics[0] == PATH_FILLED) {
                 r.filled = true;
-                (r.fresh, r.quote) = abi.decode(logs[i].data, (bool, uint256));
+                uint8 venue;
+                (venue, r.quote, r.v4Quote) = abi.decode(logs[i].data, (uint8, uint256, uint256));
+                r.fresh = venue == 0;
+                r.venue = venue;
             }
         }
     }
@@ -419,6 +485,36 @@ abstract contract MultiPairBase is TitanFixture {
         return hi;
     }
 
+    /// @dev The gas of a $10,000 swap by path, on the vault deployed now: the gate shut (50 gwei), the fresh
+    /// path tried on stale makers and then the venue that pays most, the fresh path's fill, and the stale
+    /// swap with the hookless v4 pool (when the vault has one) moved against it so that v3 fills.
+    function _gasByPath(bool zeroForOne) internal returns (uint256[4] memory g) {
+        _stale();
+        uint256 x = _amount(zeroForOne, 10_000);
+        _freshAt(50 * GWEI);
+        g[0] = _swapPM(zeroForOne, x).gasUsed;
+        _stale();
+        g[1] = _swapPM(zeroForOne, x).gasUsed;
+        _fresh();
+        Result memory filled = _swapPM(zeroForOne, x);
+        assertTrue(filled.ok && filled.fresh, "the fresh path fills");
+        g[2] = filled.gasUsed;
+        _stale();
+        if (info.v4TickSpacing != 0) _moveV4Against(zeroForOne);
+        Result memory v3 = _swapPM(zeroForOne, x);
+        assertTrue(v3.ok && v3.venue == 1, "v3 fills");
+        g[3] = v3.gasUsed;
+    }
+
+    /// @dev The hookless v4 pool's price moved against a swap that sells `zeroForOne`'s token, by the test
+    /// itself, far enough that Uniswap v3 pays more than the v4 pool for $10,000.
+    function _moveV4Against(bool zeroForOne) internal {
+        bool same = zeroForOne;
+        address tokenIn = same ? t0 : t1;
+        IERC20(tokenIn).forceApprove(address(router), type(uint256).max);
+        router.swap(_v4Key(), _params(same, _amount(same, V4_MOVE_USD)));
+    }
+
     /// @dev How far `out` is above `ref`, in basis points, rounded towards zero.
     function _bps(uint256 out, uint256 ref) internal pure returns (int256) {
         return (int256(out) - int256(ref)) * 10_000 / int256(ref);
@@ -444,6 +540,8 @@ abstract contract MultiPairBase is TitanFixture {
         (address pool, uint256 edgeBps,,) = AggregatorLib.unpackV3(vault.v3Config());
         assertEq(pool, v3);
         assertEq(edgeBps, 4);
+        assertEq(announcedFee, info.v4Fee, "the constructor announced the v4 venue's fee");
+        assertEq(announcedSpacing, info.v4TickSpacing, "and its tick spacing");
         (,, uint8 minVenues) = _referenceQuorum();
         assertEq(minVenues, 3, "quorum of three");
         assertEq(venues.length, info.makers.length);
@@ -463,17 +561,18 @@ abstract contract MultiPairBase is TitanFixture {
     // Stale makers    //
     //-----------------//
 
-    /// @dev The makers' quotes are of the parent block. The swap through the PoolManager pays what
-    /// Uniswap v3 pays for the same whole input at the same state, and the vault's position, pool and
-    /// balances do not change; both directions, at about $1,000 and $10,000.
-    function test_stale_swapPaysWhatUniswapV3PaysAndTheVaultDoesNotMove() public {
+    /// @dev The makers' quotes are of the parent block. The swap through the PoolManager pays what the
+    /// better of the pair's Uniswap pools pays for the same whole input at the same state (the v3 pool
+    /// and, where the pair has one, the hookless v4 pool), through the venue that pays it, and the vault's
+    /// position, pool and balances do not change; both directions, at about $1,000 and $10,000.
+    function test_stale_swapPaysTheBetterOfTheTwoUniswapPoolsAndTheVaultDoesNotMove() public {
         uint256[2] memory sizes = [uint256(1_000), 10_000];
         for (uint256 s; s < 2; ++s) {
             for (uint256 d; d < 2; ++d) {
                 bool zeroForOne = d == 0;
                 uint256 x = _amount(zeroForOne, sizes[s]);
                 _stale();
-                uint256 direct = _v3Direct(zeroForOne, x);
+                (uint256 v3Out, uint256 v4Out, uint256 best) = _pools(zeroForOne, x);
 
                 _stale();
                 bytes32 before_ = _poolFingerprint();
@@ -481,34 +580,38 @@ abstract contract MultiPairBase is TitanFixture {
                 Result memory r = _swapPM(zeroForOne, x);
 
                 assertTrue(r.ok, "the swap succeeds");
-                assertTrue(r.filled && !r.fresh, "filled by Uniswap v3");
-                assertEq(r.quote, direct, "the quote is what a v3 swap pays");
-                assertEq(r.out, direct, "the output is what a v3 swap pays");
+                assertTrue(r.filled && !r.fresh, "filled by a Uniswap pool");
+                assertEq(r.quote, v3Out, "the v3 quote is what a v3 swap pays");
+                assertEq(r.v4Quote, v4Out, "the v4 quote is what the hookless pool pays");
+                assertEq(r.venue, _baselineVenue(v3Out, v4Out), "the better venue filled");
+                assertEq(r.out, best, "the output is what the better pool pays");
                 assertEq(_poolFingerprint(), before_, "the vault's position and balances did not move");
                 assertEq(_venueBalances(), venuesBefore, "the dust sales were undone");
                 (bool stored,) = blockRef.stored();
                 assertFalse(stored, "no reading was stored by the undone call");
                 console2.log(_name(zeroForOne, sizes[s]));
-                console2.log("  stale: v3 pays and the swap pays", direct, r.out);
+                console2.log("  stale: v3 pays, v4 pays, the swap pays", v3Out, v4Out);
+                console2.log("  swap output, venue (1 v3, 2 v4)", r.out, r.venue);
+                if (v4Out != 0) console2.logInt(_bps(r.out, v3Out < v4Out ? v3Out : v4Out));
             }
         }
     }
 
-    /// @dev The V4 Quoter simulates the swap and, on stale makers, returns what Uniswap v3 pays instead of
-    /// reverting.
-    function test_stale_quoterReturnsWhatUniswapV3Pays() public {
+    /// @dev The V4 Quoter simulates the swap and, on stale makers, returns what the better Uniswap pool pays
+    /// instead of reverting.
+    function test_stale_quoterReturnsWhatTheBetterUniswapPoolPays() public {
         uint256[2] memory sizes = [uint256(1_000), 10_000];
         for (uint256 s; s < 2; ++s) {
             for (uint256 d; d < 2; ++d) {
                 bool zeroForOne = d == 0;
                 uint256 x = _amount(zeroForOne, sizes[s]);
                 _stale();
-                uint256 direct = _v3Direct(zeroForOne, x);
+                (,, uint256 best) = _pools(zeroForOne, x);
 
                 _stale();
                 (uint256 quoted, uint256 gasEstimate) =
                     QUOTER.quoteExactInputSingle(IV4QuoterMulti.QuoteExactSingleParams(key, zeroForOne, uint128(x), ""));
-                assertEq(quoted, direct, "the Quoter returns the v3 output");
+                assertEq(quoted, best, "the Quoter returns the better pool's output");
                 console2.log(_name(zeroForOne, sizes[s]));
                 console2.log("  Quoter output and gas estimate", quoted, gasEstimate);
             }
@@ -519,11 +622,12 @@ abstract contract MultiPairBase is TitanFixture {
     // Fresh makers    //
     //-----------------//
 
-    /// @dev Titan's overrides make the makers fresh. Where they beat Uniswap v3 at this block the fresh
-    /// path fills and the swapper receives more than v3 pays; where they do not, the fresh path's call
-    /// is undone, no dust sale, reading or position change stays, and Uniswap v3 fills the whole input.
-    /// Which of the two happens at each direction and size is what the fork test measured (`_expectFresh`).
-    function test_fresh_theFreshPathFillsWhereTheMakersBeatUniswapV3AndUniswapV3FillsWhereTheyDoNot() public {
+    /// @dev Titan's overrides make the makers fresh. Where they beat the better Uniswap pool at this
+    /// block the fresh path fills and the swapper receives more than either pays; where they do not, the
+    /// fresh path's call is undone, no dust sale, reading or position change stays, and the better pool
+    /// fills the whole input. Which of the two happens at each direction and size is what the fork test
+    /// measured (`_expectFresh`).
+    function test_fresh_theFreshPathFillsWhereTheMakersBeatTheBetterPoolAndThatPoolFillsWhereTheyDoNot() public {
         uint256[2] memory sizes = [uint256(1_000), 10_000];
         uint256 mismatches;
         for (uint256 s; s < 2; ++s) {
@@ -531,26 +635,33 @@ abstract contract MultiPairBase is TitanFixture {
                 bool zeroForOne = d == 0;
                 uint256 x = _amount(zeroForOne, sizes[s]);
                 _fresh();
-                uint256 direct = _v3Direct(zeroForOne, x);
+                (uint256 v3Out, uint256 v4Out, uint256 best) = _pools(zeroForOne, x);
 
                 _fresh();
                 bytes32 fingerprint = _poolFingerprint();
                 uint256 venuesBefore = _venueBalances();
                 Result memory r = _swapPM(zeroForOne, x);
                 assertTrue(r.ok && r.filled, "filled");
-                assertEq(r.quote, direct, "the quote is what a v3 swap pays");
-                assertGe(r.out, direct, "never less than Uniswap v3 pays");
+                assertEq(r.quote, v3Out, "the v3 quote is what a v3 swap pays");
+                assertEq(r.v4Quote, v4Out, "the v4 quote is what the hookless pool pays");
+                assertGe(r.out, best, "never less than the better Uniswap pool pays");
                 console2.log(_name(zeroForOne, sizes[s]));
-                console2.log(r.fresh ? "  fresh path filled; out, v3 out" : "  v3 filled; out, v3 out", r.out, direct);
-                console2.logInt(_bps(r.out, direct));
+                console2.log("  v3 out, v4 out", v3Out, v4Out);
+                console2.log(
+                    r.fresh ? "  fresh path filled; out, best pool out" : "  a pool filled; out, best pool out",
+                    r.out,
+                    best
+                );
+                console2.logInt(_bps(r.out, best));
                 if (r.fresh != _expectFresh(zeroForOne, sizes[s])) ++mismatches;
                 (bool stored, BlockReference.BlockReading memory reading) = blockRef.stored();
                 if (r.fresh) {
-                    assertGt(r.out, direct, "more than Uniswap v3 pays");
+                    assertGt(r.out, best, "more than either Uniswap pool pays");
                     assertGe(r.makerTransfers, venues.length, "dust sales and the maker leg");
                     assertTrue(stored && reading.woken, "the reading was kept");
                 } else {
-                    assertEq(r.out, direct, "Uniswap v3's output");
+                    assertEq(r.out, best, "the better pool's output");
+                    assertEq(r.venue, _baselineVenue(v3Out, v4Out), "by the better venue");
                     assertEq(_venueBalances(), venuesBefore, "the dust sales were undone");
                     assertEq(_poolFingerprint(), fingerprint, "the vault did not move");
                     assertFalse(stored, "the reading formed in the undone call is gone");
@@ -562,7 +673,7 @@ abstract contract MultiPairBase is TitanFixture {
 
     /// @dev The makers are worse than Uniswap v3: its price is moved in the swap's favour by a large trade
     /// before the swap. The fresh path reverts in its own call, the dust sales and the stored reading go with
-    /// it, and v3 fills the whole input.
+    /// it, and the better Uniswap pool fills the whole input.
     function test_fresh_makersWorseThanUniswapV3_theFrameIsUndoneAndUniswapV3Fills() public {
         for (uint256 d; d < 2; ++d) {
             bool zeroForOne = d == 0;
@@ -574,14 +685,14 @@ abstract contract MultiPairBase is TitanFixture {
             uint256 big = _amount(moveDown, 3_000_000);
             _v3Direct(moveDown, big);
             uint256 worse = vm.snapshotState();
-            uint256 direct = _v3Direct(zeroForOne, x);
+            (,, uint256 direct) = _pools(zeroForOne, x);
             vm.revertToState(worse);
 
             bytes32 fingerprint = _poolFingerprint();
             uint256 venuesBefore = _venueBalances();
             Result memory r = _swapPM(zeroForOne, x);
             assertTrue(r.ok && r.filled, "filled");
-            assertFalse(r.fresh, "by Uniswap v3");
+            assertFalse(r.fresh, "by a Uniswap pool");
             assertEq(r.out, direct);
             assertEq(_venueBalances(), venuesBefore, "the dust sales were undone");
             assertEq(_poolFingerprint(), fingerprint, "the vault did not move");
@@ -718,6 +829,119 @@ abstract contract MultiPairBase is TitanFixture {
     }
 }
 
+/// @notice The tests of the second baseline venue, for the pairs that have one: the hookless v4 pool.
+abstract contract MultiPairV4Base is MultiPairBase {
+    using SafeERC20 for IERC20;
+    using StateLibrary for IPoolManager;
+
+    /// @dev `usd` of the token the swap does not sell, sold on the hookless v4 pool by the test itself:
+    /// the pool's price moves in favour of the swap that follows.
+    function _moveV4InFavourOf(bool zeroForOne, uint256 usd) internal {
+        bool other = !zeroForOne;
+        address tokenIn = other ? t0 : t1;
+        IERC20(tokenIn).forceApprove(address(router), type(uint256).max);
+        router.swap(_v4Key(), _params(other, _amount(other, usd)));
+    }
+
+    /// @dev The hookless pool's sqrt price, and the limit `bps` of price away from it against the swap.
+    function _limitAway(bool zeroForOne, uint256 bps) internal view returns (uint160) {
+        (uint160 price,,,) = MANAGER.getSlot0(_v4Key().toId());
+        uint256 sqrtBps = bps * Q96 / 20_000;
+        return
+            zeroForOne
+                ? uint160(uint256(price) * (Q96 - sqrtBps) / Q96)
+                : uint160(uint256(price) * (Q96 + sqrtBps) / Q96);
+    }
+
+    /// @dev With stale makers the swap pays the better of the two pools, through the venue that pays it:
+    /// the hookless v4 pool where it pays more (the venue is named v4 and the output is the v4 pool's
+    /// own), and Uniswap v3 where the v4 pool has been moved against the swap so that v3 pays more. Both
+    /// directions, $10,000; the output is compared with each venue in basis points.
+    function test_v4_staleMakers_theBetterOfTheTwoFills() public {
+        for (uint256 d; d < 2; ++d) {
+            bool zeroForOne = d == 0;
+            _stale();
+            uint256 x = _amount(zeroForOne, 10_000);
+            _stale();
+            (uint256 v3Out, uint256 v4Out, uint256 best) = _pools(zeroForOne, x);
+            _stale();
+            Result memory r = _swapPM(zeroForOne, x);
+            assertTrue(r.ok && r.filled && !r.fresh);
+            assertEq(r.out, best, "the better pool's output");
+            assertEq(r.venue, _baselineVenue(v3Out, v4Out));
+            console2.log(_name(zeroForOne, 10_000));
+            console2.log("  v3 out, v4 out, swap out", v3Out, v4Out);
+            console2.log("  venue, then swap vs v3 and vs v4 in bps");
+            console2.log(r.venue);
+            console2.logInt(_bps(r.out, v3Out));
+            console2.logInt(_bps(r.out, v4Out));
+
+            // The v4 pool moved against the swap: v3 pays more now and fills.
+            _stale();
+            _moveV4Against(zeroForOne);
+            uint256 moved = vm.snapshotState();
+            (uint256 v3After, uint256 v4After, uint256 bestAfter) = _pools(zeroForOne, x);
+            vm.revertToState(moved);
+            assertGt(v3After, v4After, "v3 pays more once v4 is moved against the swap");
+            Result memory r2 = _swapPM(zeroForOne, x);
+            assertTrue(r2.ok && r2.filled && !r2.fresh);
+            assertEq(r2.venue, 1, "v3 fills");
+            assertEq(r2.out, bestAfter);
+            assertEq(r2.v4Quote, v4After);
+            console2.log("  v4 moved against the swap: v3 out, v4 out, swap out", v3After, v4After);
+            console2.log("  venue, bps vs v3 and vs v4");
+            console2.log(r2.venue);
+            console2.logInt(_bps(r2.out, v3After));
+            console2.logInt(_bps(r2.out, v4After));
+        }
+    }
+
+    /// @dev The fresh path must beat the better of the two pools. At this block the makers beat Uniswap v3
+    /// and the v4 pool alike. Once the v4 pool is moved in the swap's favour by a large trade, the makers
+    /// still beat v3 but not v4: the fresh path's call is undone (no dust sale, no reading, the position
+    /// stays) and the hookless v4 pool fills the whole input.
+    function test_v4_theFreshPathMustBeatTheBetterOfTheTwo() public {
+        for (uint256 d; d < 2; ++d) {
+            bool zeroForOne = d == 0;
+            _stale();
+            uint256 x = _amount(zeroForOne, 10_000);
+            _fresh();
+            (uint256 v3Out,, uint256 best) = _pools(zeroForOne, x);
+            _fresh();
+            Result memory makers = _swapPM(zeroForOne, x);
+            assertTrue(makers.ok && makers.fresh, "the makers fill");
+            assertGt(makers.out, best, "and beat both Uniswap pools");
+            assertGt(makers.out, v3Out);
+
+            _fresh();
+            _moveV4InFavourOf(zeroForOne, V4_MOVE_USD);
+            uint256 moved = vm.snapshotState();
+            (uint256 v3After, uint256 v4After,) = _pools(zeroForOne, x);
+            vm.revertToState(moved);
+            assertGt(v4After, makers.out, "the moved v4 pool pays more than the makers did");
+            assertLt(v3After, makers.out, "and the makers still beat v3");
+            bytes32 fingerprint = _poolFingerprint();
+            uint256 venuesBefore = _venueBalances();
+            Result memory r = _swapPM(zeroForOne, x);
+            assertTrue(r.ok && r.filled);
+            assertFalse(r.fresh, "the makers do not beat v4: undone");
+            assertEq(r.venue, 2, "the hookless v4 pool fills");
+            assertEq(r.out, v4After, "with what it pays");
+            assertEq(r.quote, v3After);
+            assertEq(r.v4Quote, v4After);
+            assertEq(_venueBalances(), venuesBefore, "the dust sales were undone");
+            assertEq(_poolFingerprint(), fingerprint, "the vault did not move");
+            (bool stored,) = blockRef.stored();
+            assertFalse(stored, "the reading formed in the undone call is gone");
+            console2.log(_name(zeroForOne, 10_000));
+            console2.log("  makers out, v3 out, v4 out (moved), swap out", makers.out, v3After, v4After);
+            console2.log("  swap out vs the makers' fill, vs v3, in bps");
+            console2.logInt(_bps(r.out, makers.out));
+            console2.logInt(_bps(r.out, v3After));
+        }
+    }
+}
+
 /// @notice WETH/USDT, the pair of two tokens where WETH is the base: the gate reads the WETH side of the
 /// swap, as for USDC/WETH.
 contract AggregatorMultiPairWethUsdtForkTest is MultiPairBase {
@@ -738,7 +962,7 @@ contract AggregatorMultiPairWethUsdtForkTest is MultiPairBase {
 
 /// @notice USDC/WBTC: neither token is WETH, so the gate converts USDC to wei at the USDC/WETH 0.05%
 /// pool's price. currency0 is WBTC.
-contract AggregatorMultiPairUsdcWbtcForkTest is MultiPairBase {
+contract AggregatorMultiPairUsdcWbtcForkTest is MultiPairV4Base {
     function _pairId() internal pure override returns (string memory) {
         return "USDC_WBTC";
     }
@@ -753,7 +977,7 @@ contract AggregatorMultiPairUsdcWbtcForkTest is MultiPairBase {
 }
 
 /// @notice USDC/cbBTC: the same gate; currency0 is USDC and the makers are the three that answer cbBTC.
-contract AggregatorMultiPairUsdcCbbtcForkTest is MultiPairBase {
+contract AggregatorMultiPairUsdcCbbtcForkTest is MultiPairV4Base {
     function _pairId() internal pure override returns (string memory) {
         return "USDC_CBBTC";
     }
@@ -764,5 +988,93 @@ contract AggregatorMultiPairUsdcCbbtcForkTest is MultiPairBase {
 
     function _expectFresh(bool, uint256) internal pure override returns (bool) {
         return true;
+    }
+
+    /// @dev The swapper's price limit applies to each venue. A limit about 50 bps of price from the market lets
+    /// the v4 pool fill $10,000 and not the shallower v3 pool, which has no quote then, so the hookless pool
+    /// fills; a limit too tight for both reverts `NoBaselineVenue`, in `beforeSwap`, before anything moves.
+    function test_v4_thePriceLimitAppliesToEachVenue() public {
+        for (uint256 d; d < 2; ++d) {
+            bool zeroForOne = d == 0;
+            _stale();
+            uint256 x = _amount(zeroForOne, 10_000);
+            _stale();
+            Result memory open = _swapPM(zeroForOne, x, 0, _params(zeroForOne, x));
+            assertTrue(open.ok);
+
+            _stale();
+            SwapParams memory wide = SwapParams(zeroForOne, -int256(x), _limitAway(zeroForOne, 50));
+            Result memory r = _swapPM(zeroForOne, x, 0, wide);
+            console2.log(_name(zeroForOne, 10_000));
+            console2.log("  limit 50 bps: ok, venue, v3 quote, v4 quote", r.ok ? 1 : 0, r.venue);
+            console2.log(r.quote, r.v4Quote);
+            assertTrue(r.ok && r.filled && !r.fresh, "fills inside the limit");
+            assertEq(r.venue, 2, "by the v4 pool");
+            assertEq(r.quote, 0, "v3 could not fill inside the limit");
+            assertEq(r.out, open.out, "the same output as without the limit");
+
+            _stale();
+            SwapParams memory tight = SwapParams(zeroForOne, -int256(x), _limitAway(zeroForOne, 1));
+            Result memory t = _swapPM(zeroForOne, x, 0, tight);
+            assertFalse(t.ok, "no venue can fill inside 1 bp");
+            assertTrue(_contains(t.revertData, AggregatorLib.NoBaselineVenue.selector), "NoBaselineVenue");
+        }
+    }
+
+    /// @dev The gas of the swap by path with the hookless v4 venue; `AggregatorMultiPairUsdcCbbtcNoV4ForkTest`
+    /// has the same numbers for the vault without it, in the same blocks. The extra of `fresh filled` and of
+    /// `v3 fills` is the v4 quote alone; the other two paths also fill on the v4 pool, which is cheaper than
+    /// Uniswap v3's swap.
+    function test_gas_withTheSecondVenue() public {
+        for (uint256 d; d < 2; ++d) {
+            bool zeroForOne = d == 0;
+            uint256[4] memory g = _gasByPath(zeroForOne);
+            console2.log(_name(zeroForOne, 10_000));
+            console2.log("  gate shut, then the venue that pays most fills", g[0]);
+            console2.log("  fresh tried on stale makers, then that venue", g[1]);
+            console2.log("  fresh filled", g[2]);
+            console2.log("  v4 moved against the swap, v3 fills", g[3]);
+        }
+    }
+}
+
+/// @notice USDC/cbBTC without the hookless v4 venue: the gas of the same swaps as
+/// `AggregatorMultiPairUsdcCbbtcForkTest.test_gas_withTheSecondVenue`, on the vault with the v3 pool alone.
+contract AggregatorMultiPairUsdcCbbtcNoV4ForkTest is MultiPairBase {
+    function _pairId() internal pure override returns (string memory) {
+        return "USDC_CBBTC";
+    }
+
+    function _baseDecimals() internal pure override returns (uint8) {
+        return 8;
+    }
+
+    function _expectFresh(bool, uint256) internal pure override returns (bool) {
+        return true;
+    }
+
+    function setUp() public override {
+        fixture = _loadFixture(vm.envOr("WAKE_FIXTURE", FIXTURE));
+        vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
+        script = new DeployPair();
+        script.setPair(_pairId());
+        script.setWithoutV4(true);
+        urSwap = new Swap();
+        router = new SafeSwapRouter(MANAGER);
+        _deployStack(_reserve());
+        deployed = vm.snapshotState();
+    }
+
+    function test_gas_withoutTheSecondVenue() public {
+        assertEq(announcedSpacing, 0, "no v4 venue");
+        for (uint256 d; d < 2; ++d) {
+            bool zeroForOne = d == 0;
+            uint256[4] memory g = _gasByPath(zeroForOne);
+            console2.log(_name(zeroForOne, 10_000));
+            console2.log("  gate shut, then Uniswap v3 fills", g[0]);
+            console2.log("  fresh tried on stale makers, then v3", g[1]);
+            console2.log("  fresh filled", g[2]);
+            console2.log("  v3 fills", g[3]);
+        }
     }
 }

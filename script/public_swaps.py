@@ -23,7 +23,7 @@ script/live/public_swaps.jsonl.
 `LIVE_TAG=v21` (as for aggregator_run.py) targets vault 2.1: its deployment file, and the log
 script/live/public_swaps_v21.jsonl. For it the gas limit is not chosen here: `--gas estimate` (the
 default with a tag) asks the public node for `eth_estimateGas`, as a wallet does, and sends with that
-limit; the log keeps the estimate next to the gas used, and which path (makers or Uniswap v3) filled.
+limit; the log keeps the estimate next to the gas used, and which path (makers, Uniswap v3 or the hookless v4 pool) filled.
 Without a tag the limit stays 6M by default, as vault 2 needs.
 
 Signed by the project keystore through Foundry, like aggregator_run.py; the key is never read here.
@@ -224,7 +224,7 @@ _PATH = []
 
 def path_topic():
     if not _PATH:
-        _PATH.append(ar.sh(["cast", "keccak", "PathFilled(bytes32,address,bool,uint256)"]))
+        _PATH.append(ar.sh(["cast", "keccak", "PathFilled(bytes32,address,uint8,uint256,uint256)"]))
     return _PATH[0]
 
 
@@ -250,7 +250,7 @@ def analyze(rec, receipt, zero_for_one, amount_in, price, names, venues):
     hook = ar.load()["AggregatorVaultHook"].lower()
     for lg in receipt["logs"]:  # vault 2.1: which path filled, and the v3 quote it was held to
         if lg["address"].lower() == hook and lg["topics"][0] == path_topic():
-            rec["path"] = "makers" if int(lg["data"][2:66], 16) else "v3"
+            rec["path"] = ["makers", "v3", "v4"][int(lg["data"][2:66], 16)]
             rec["v3_quote"] = int(lg["data"][66:130], 16)
             if rec["v3_quote"] and got:
                 rec["vs_v3_quote_bps"] = round((got - rec["v3_quote"]) / rec["v3_quote"] * 1e4, 2)

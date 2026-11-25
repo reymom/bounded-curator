@@ -79,15 +79,15 @@ Cost columns use the gas measured on the fork rehearsal (below). Spend cap for t
    on the fork: gate skipped (v3 only) 0.30M; makers tried and stale, then v3: 0.91M; makers fresh and filling:
    1.88M (fork test). That is, per swap, 0.00006 / 0.00018 / 0.00038 ETH at 0.2 gwei and 0.00010 / 0.00032 /
    0.00066 at 0.35. `--max-spend` stops the run once it has spent 0.0035 ETH. Every swap is logged in
-   `public_swaps_v21.jsonl` with the estimate, the gas used, which path filled (`path`: makers or v3), `v3_quote`
+   `public_swaps_v21.jsonl` with the estimate, the gas used, which path filled (`path`: makers, v3 or v4), `v3_quote`
    and `vs_v3_quote_bps` (never below 0 if the claim holds).
 
 7. **Verify** each swap (hash printed by step 6, also in the jsonl):
 
        python3 script/aggregator_run.py verify <tx hash> 2>&1 | tee -a script/live/aggregator_run_v21.log
 
-   Reports the builder, the makers' updates placed before the transaction, the `PathFilled` path (makers or
-   v3), the v3 quote for the whole input, the output against it, and the Uniswap hookless pool for comparison.
+   Reports the builder, the makers' updates placed before the transaction, the `PathFilled` path (makers, v3 or
+   v4), the v3 quote for the whole input, the output against it, and the Uniswap hookless pool for comparison.
    Check: output >= the v3 quote; on `makers` the five makers' updates sit before the swap in the block.
    After the last one, `info`: the vault's `usdc`/`weth` should only have changed by the LPs' 1 bp share and
    the dust the fresh path sold to makers.

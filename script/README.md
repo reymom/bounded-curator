@@ -58,18 +58,31 @@ the reference must move from the range's centre first (default half the half-wid
 `runAggregator()` deploys vault 2.1 (reference, block reference, hook, pool) for the pair `PAIR` names:
 `USDC_WETH` (default), `WETH_USDT`, `USDC_WBTC`, `USDC_CBBTC` or `CUSTOM`. A preset is the table in `pair()`: base and
 quote token, the makers (at the address each answers `quote` and `swap` at), the Uniswap v3 pool the vault is priced
-against and falls back to, the pool that prices one token in WETH (zero when the base is WETH), the dust the first swap
+against and falls back to, the hookless v4 pool (or none), the pool that prices one token in WETH (zero when the base is WETH), the dust the first swap
 of a block sells to each maker, and the reference's base amount and venue gas. Any of `BASE`, `QUOTE`, `MAKERS`
-(comma-separated), `V3_POOL`, `ETH_POOL`, `DUST_BASE`, `DUST_QUOTE`, `REFERENCE_BASE_AMOUNT`, `REFERENCE_VENUE_GAS`,
+(comma-separated), `V3_POOL`, `V4_FEE`, `V4_TICK_SPACING`, `ETH_POOL`, `DUST_BASE`, `DUST_QUOTE`, `REFERENCE_BASE_AMOUNT`, `REFERENCE_VENUE_GAS`,
 `AGG_TOLERANCE_BPS` (20) and `AGG_QUORUM` (3) replaces its field; `CUSTOM` starts empty. The script checks that each
 v3 pool is the factory's (`getPool(token0, token1, fee())`) and that the vault's pool is of the pair.
 
-| `PAIR` | base / quote | makers | v3 pool | ETH pool |
-|--------|--------------|--------|---------|----------|
-| `USDC_WETH` | WETH / USDC | Goliath, Bebop, El Zorro, Kipseli, Tempest | USDC/WETH 0.05% `0x88e6...5640` | none |
-| `WETH_USDT` | WETH / USDT | Goliath, Tempest, Stelaxis, Jolt, Fermi | WETH/USDT 0.05% `0x11b8...97F6` | none |
-| `USDC_WBTC` | WBTC / USDC | Jolt, Stelaxis, Kipseli | WBTC/USDC 0.3% `0x99ac...Bc35` | USDC/WETH 0.05% |
-| `USDC_CBBTC` | cbBTC / USDC | Fermi, Kipseli, Metric | cbBTC/USDC 0.3% `0x4548...9E49` | USDC/WETH 0.05% |
+| `PAIR` | base / quote | makers | v3 pool | hookless v4 pool (fee / tick spacing) | ETH pool |
+|--------|--------------|--------|---------|---------------------------------------|----------|
+| `USDC_WETH` | WETH / USDC | Goliath, Bebop, El Zorro, Kipseli, Tempest | USDC/WETH 0.05% `0x88e6...5640` | none | none |
+| `WETH_USDT` | WETH / USDT | Goliath, Tempest, Stelaxis, Jolt, Fermi | WETH/USDT 0.05% `0x11b8...97F6` | none | none |
+| `USDC_WBTC` | WBTC / USDC | Jolt, Stelaxis, Kipseli | WBTC/USDC 0.3% `0x99ac...Bc35` | 3000 / 60 | USDC/WETH 0.05% |
+| `USDC_CBBTC` | cbBTC / USDC | Fermi, Kipseli, Metric | cbBTC/USDC 0.3% `0x4548...9E49` | 3000 / 60 | USDC/WETH 0.05% |
+
+The second baseline venue. Each vault is priced against, and falls back to, the better of its Uniswap v3 pool and, when
+the preset names one, a hookless Uniswap v4 pool of the same two ERC-20s (`V4_FEE`, `V4_TICK_SPACING`; a tick spacing of 0
+is none; a v4 pool of native ETH is out of scope). Both are quoted for the whole input inside the swap, and the fresh path
+must beat the larger quote. The script checks that the v4 pool has liquidity in range (StateView `getLiquidity`) and the
+hook checks that it is initialised. `PathFilled` names the venue that filled (0 makers, 1 v3, 2 v4) and both quotes, and
+the constructor emits `V4BaselineSet`. On 26 Nov 2026 (V4 Quoter against the v3 QuoterV2, same block) `USDC_WETH` has ERC-20 hookless v4 pools with liquidity at
+0.05%/10 and 0.02%/4 (0.01%/1 and 0.3%/60 hold next to nothing), and none pays as much as the v3 0.05% pool: 8 bps
+less for $100, 120 bps less for $1,000, about 9% less for $10,000, because their liquidity sits in a narrow range (the deep
+v4 pools of that pair are native-ETH ones, out of scope). `WETH_USDT` has no hookless ERC-20 v4 pool with liquidity. Both
+have no second venue. For `USDC_WBTC` the v4 0.3% pool is within 0 to 30 bps of the v3 one, usually below it; it is a
+second venue for the blocks where it is not. For `USDC_CBBTC` it is the pair's depth: 5% to 6% more than the v3 0.3% pool
+at $10,000 and far more at $100,000. `V4_TICK_SPACING=0` drops it.
 
 The gate (`EDGE_BPS` times the swap's value in wei against `PREMIUM_GAS` times the gas price) takes the value from the
 WETH side of the swap when the base is WETH. For `USDC_WBTC` and `USDC_CBBTC` it converts the swap's USDC amount to
