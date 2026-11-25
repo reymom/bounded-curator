@@ -122,7 +122,8 @@ contract AggregatorVaultHookForkTest is TitanFixture, AggregatorSetup {
             v3Pool: address(v3),
             edgeBps: EDGE_BPS,
             premiumGas: PREMIUM_GAS,
-            swapGasReserve: FORK_GAS_RESERVE
+            swapGasReserve: FORK_GAS_RESERVE,
+            ethPool: address(0)
         });
     }
 

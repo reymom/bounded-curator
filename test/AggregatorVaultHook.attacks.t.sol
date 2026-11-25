@@ -571,7 +571,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -585,7 +586,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -599,7 +601,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -613,7 +616,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -627,7 +631,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -641,12 +646,23 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
             AggregatorVaultHook.Aggregation(
-                LP_SHARE_BPS, LEG_GAS, DUST0, DUST1, bound, 0, address(v3), EDGE_BPS, PREMIUM_GAS, SWAP_GAS_RESERVE
+                LP_SHARE_BPS,
+                LEG_GAS,
+                DUST0,
+                DUST1,
+                bound,
+                0,
+                address(v3),
+                EDGE_BPS,
+                PREMIUM_GAS,
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         // The Uniswap v3 side: no pool, a pool of other tokens or in another order, no edge, no
@@ -664,7 +680,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(0),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -678,7 +695,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(swapped),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -692,7 +710,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(other),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -706,7 +725,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 0,
                 PREMIUM_GAS,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -720,7 +740,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 0,
-                SWAP_GAS_RESERVE
+                SWAP_GAS_RESERVE,
+                address(0)
             )
         );
         _refused(
@@ -734,7 +755,8 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 address(v3),
                 EDGE_BPS,
                 PREMIUM_GAS,
-                READ_GAS
+                READ_GAS,
+                address(0)
             )
         );
     }

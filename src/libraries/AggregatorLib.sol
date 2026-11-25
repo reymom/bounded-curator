@@ -32,6 +32,11 @@ interface IUniswapV3Swap {
     ) external returns (int256 amount0, int256 amount1);
 }
 
+/// @notice The price getter of a Uniswap v3 pool.
+interface IUniswapV3Price {
+    function slot0() external view returns (uint160 sqrtPriceX96, int24, uint16, uint16, uint16, uint8, bool);
+}
+
 /// @title AggregatorLib
 /// @notice The swap path of the aggregator vault: what a swap of the vault's pool trades with the
 /// makers behind the price reference, from inside `beforeSwap`, and what it leaves to the pool's
@@ -63,11 +68,12 @@ interface IUniswapV3Swap {
 /// a maker cannot store a reading while they run. Every later swap, recentre and curator intent of
 /// the block uses that reading.
 ///
-/// Uniswap v3 comes first. The swap is quoted on Uniswap v3's USDC/WETH 0.05% pool for its whole
-/// input (the revert-quote pattern), and everything above is the fresh path, which runs in a call
+/// Uniswap v3 comes first. The swap is quoted on the Uniswap v3 pool the vault was deployed with, the
+/// deepest one of the pair, for its whole input (the revert-quote pattern), and everything above is the fresh path, which runs in a call
 /// the vault makes to itself and is kept only when the swapper ends with more than that quote. It is
-/// tried only when the swap's value times `edgeBps` covers `premiumGas` at the transaction's gas
-/// price, and only with `gasReserve` gas left. In every other case, including a block whose makers
+/// tried only when the swap's value in wei times `edgeBps` covers `premiumGas` at the transaction's gas
+/// price, and only with `gasReserve` gas left. A pair with WETH in it takes the value from the WETH side of
+/// the swap; any other pair converts one of its tokens to wei at the spot price of a Uniswap v3 pool. In every other case, including a block whose makers
 /// are stale, the whole input is swapped on Uniswap v3 and the pool's position does not trade, so the
 /// swapper receives at least what Uniswap v3 pays for the same input at the same state, before gas.
 ///
@@ -104,6 +110,10 @@ library AggregatorLib {
     /// @param edgeBps The fresh path's expected edge over Uniswap v3, in basis points of the swap.
     /// @param premiumGas The gas the fresh path costs more than the Uniswap v3 path.
     /// @param gasReserve The gas that must be left when the fresh path is tried.
+    /// @param ethPool The Uniswap v3 pool that prices one of the pair's tokens in WETH, or zero when
+    /// the reference's base token is WETH.
+    /// @param ethTokenIsCurrency0 Whether the token that pool prices is the vault's currency0.
+    /// @param ethTokenIsPoolToken0 Whether that token is the pool's token0, so WETH is its token1.
     struct Config {
         IPoolManager manager;
         BlockReference blockReference;
@@ -117,16 +127,21 @@ library AggregatorLib {
         uint256 edgeBps;
         uint256 premiumGas;
         uint256 gasReserve;
+        address ethPool;
+        bool ethTokenIsCurrency0;
+        bool ethTokenIsPoolToken0;
     }
 
     /// @notice What the vault passes on each call: its PoolManager and block reference, the swap
     /// path's deployment values packed in one word (`pack`), the Uniswap v3 side's in another
-    /// (`packV3`), and where its position is.
+    /// (`packV3`), the pool that prices the pair in WETH in a third (`packEth`), and where its
+    /// position is.
     struct Vault {
         IPoolManager manager;
         BlockReference blockReference;
         uint256 aggregation;
         uint256 v3Config;
+        uint256 ethConfig;
         int24 tickLower;
         int24 tickUpper;
     }
@@ -260,7 +275,7 @@ library AggregatorLib {
         uint256 quote = _quoteV3(c, zeroForOne, amountIn, _v3Limit(params));
 
         Currency currencyIn = zeroForOne ? key.currency0 : key.currency1;
-        if (_worthTrying(c, currencyIn, amountIn, quote)) {
+        if (_worthTrying(c, currencyIn, zeroForOne, amountIn, quote)) {
             if (gasleft() < c.gasReserve) revert GasReserveNotMet(gasleft(), c.gasReserve);
             (bool ok, uint256 first, uint256 second) = _callSelf(
                 abi.encodeWithSelector(AggregatorLib.freshFill.selector, v, key, sender, params, quote), gasleft()
@@ -372,16 +387,42 @@ library AggregatorLib {
     }
 
     /// @dev Whether the swap is large enough to pay for the fresh path at this transaction's gas
-    /// price: its value in wei times `edgeBps` against `premiumGas` at `tx.gasprice`. The value is
-    /// the input when it is the reference's base token (WETH) and Uniswap v3's output for it
-    /// otherwise.
-    function _worthTrying(Config memory c, Currency currencyIn, uint256 amountIn, uint256 quote)
+    /// price: its value in wei times `edgeBps` against `premiumGas` at `tx.gasprice`.
+    function _worthTrying(Config memory c, Currency currencyIn, bool zeroForOne, uint256 amountIn, uint256 quote)
         private
         view
         returns (bool)
     {
-        uint256 notional = Currency.unwrap(currencyIn) == c.blockReference.base() ? amountIn : quote;
+        uint256 notional;
+        if (c.ethPool == address(0)) {
+            // The reference's base token is WETH: the swap's value is the input when it sells WETH
+            // and Uniswap v3's output for it, which is WETH, otherwise.
+            notional = Currency.unwrap(currencyIn) == c.blockReference.base() ? amountIn : quote;
+        } else {
+            // The swap's value is its amount of the token the ETH pool prices: the input when it
+            // sells that token, and Uniswap v3's output for it otherwise.
+            notional = _toWei(c, zeroForOne == c.ethTokenIsCurrency0 ? amountIn : quote);
+        }
         return notional * c.edgeBps / BPS >= c.premiumGas * tx.gasprice;
+    }
+
+    /// @dev `amount` of the token the ETH pool prices, in wei, at the pool's spot price. A spot price
+    /// is enough for a gate on gas: it only decides whether the fresh path is tried, and a price that
+    /// someone moved costs the swapper at most the gas of a try or the saving of one, never output,
+    /// because the fresh path is kept only when it pays more than Uniswap v3. Zero, which shuts the
+    /// gate, when the pool does not answer or has no price.
+    function _toWei(Config memory c, uint256 amount) private view returns (uint256) {
+        try IUniswapV3Price(c.ethPool).slot0() returns (
+            uint160 sqrtPriceX96, int24, uint16, uint16, uint16, uint8, bool
+        ) {
+            if (sqrtPriceX96 == 0) return 0;
+            // The pool's price is token1 per token0.
+            return c.ethTokenIsPoolToken0
+                ? FullMath.mulDiv(FullMath.mulDiv(amount, sqrtPriceX96, Q96), sqrtPriceX96, Q96)
+                : FullMath.mulDiv(FullMath.mulDiv(amount, Q96, sqrtPriceX96), Q96, sqrtPriceX96);
+        } catch {
+            return 0;
+        }
     }
 
     //-----------------//
@@ -630,6 +671,22 @@ library AggregatorLib {
         return uint256(uint160(v3Pool)) | edgeBps << 160 | premiumGas << 176 | gasReserve << 200;
     }
 
+    /// @notice The ETH pool's deployment values in one word: its address in the low 160 bits, then one
+    /// bit for whether the token it prices is the vault's currency0 and one for whether that token is
+    /// the pool's token0. All zero when the vault has no ETH pool.
+    function packEth(address ethPool, bool tokenIsCurrency0, bool tokenIsPoolToken0) internal pure returns (uint256) {
+        return uint256(uint160(ethPool)) | (tokenIsCurrency0 ? 1 << 160 : 0) | (tokenIsPoolToken0 ? 1 << 161 : 0);
+    }
+
+    /// @notice The values of `packEth`, apart again.
+    function unpackEth(uint256 ethConfig)
+        external
+        pure
+        returns (address ethPool, bool tokenIsCurrency0, bool tokenIsPoolToken0)
+    {
+        return (address(uint160(ethConfig)), ethConfig >> 160 & 1 == 1, ethConfig >> 161 & 1 == 1);
+    }
+
     /// @notice The values of `packV3`, apart again.
     function unpackV3(uint256 v3Config)
         external
@@ -673,6 +730,9 @@ library AggregatorLib {
         c.edgeBps = uint16(v.v3Config >> 160);
         c.premiumGas = uint24(v.v3Config >> 176);
         c.gasReserve = uint24(v.v3Config >> 200);
+        c.ethPool = address(uint160(v.ethConfig));
+        c.ethTokenIsCurrency0 = v.ethConfig >> 160 & 1 == 1;
+        c.ethTokenIsPoolToken0 = v.ethConfig >> 161 & 1 == 1;
     }
 
     /// @dev The block reference's last reading, emptied when it is older than `LIVE_BLOCKS`.

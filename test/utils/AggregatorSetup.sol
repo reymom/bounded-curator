@@ -101,6 +101,7 @@ abstract contract AggregatorSetup is VaultSetup {
         );
         blockRef = new BlockReference(propRef, READ_GAS, DUST1, DUST0, manager);
 
+        _beforeVault();
         vault = _deployAggregatorVault(_params(blockRef, currency0, currency1));
         (hook, poolKey) = (vault, vault.poolKey());
         int24 centre = _refTick(MID);
@@ -121,6 +122,9 @@ abstract contract AggregatorSetup is VaultSetup {
             ""
         );
     }
+
+    /// @dev Runs after the tokens, the makers and the references exist and before the vault is deployed.
+    function _beforeVault() internal virtual {}
 
     function _deployAggregatorVault(CuratedVaultHook.Params memory params) internal returns (AggregatorVaultHook) {
         (, bytes32 salt) = _find(FLAGS, _constructorArgs(params));
@@ -155,7 +159,8 @@ abstract contract AggregatorSetup is VaultSetup {
             v3Pool: address(v3),
             edgeBps: EDGE_BPS,
             premiumGas: PREMIUM_GAS,
-            swapGasReserve: SWAP_GAS_RESERVE
+            swapGasReserve: SWAP_GAS_RESERVE,
+            ethPool: address(0)
         });
     }
 

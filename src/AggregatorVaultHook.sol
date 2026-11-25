@@ -24,11 +24,12 @@ import {RecenterLib} from "./libraries/RecenterLib.sol";
 /// or by a recentre, is replaced by the swap's. The wake runs inside the block reference's lock.
 /// The pool's liquidity is never a fallback for a missing price.
 ///
-/// Vault 2.1 (this contract) prices every exact-input swap against Uniswap v3's USDC/WETH 0.05%
-/// pool first, for the whole input. It then tries the fresh path, the one above, in a call it
-/// makes to itself, and keeps it only when the swapper ends with more than Uniswap v3 pays; when
-/// the fresh path cannot form a reading, no maker fills what it must, or the total is not better,
-/// the call is undone, dust sales included, and the whole input is swapped on Uniswap v3, with the
+/// Vault 2.1 (this contract) prices every exact-input swap against one Uniswap v3 pool of the
+/// vault's pair, chosen at deployment, first, for the whole input. It works for any pair the makers
+/// quote, in either token order and at any fee tier of that pool. It then tries the fresh path, the
+/// one above, in a call it makes to itself, and keeps it only when the swapper ends with more than
+/// Uniswap v3 pays; when the fresh path cannot form a reading, no maker fills what it must, or the
+/// total is not better, the call is undone, dust sales included, and the whole input is swapped on Uniswap v3, with the
 /// pool's own position left alone. Nothing reverts for a missing reading, so a simulation (an
 /// `eth_call`, an `eth_estimateGas`, the V4 Quoter) quotes what Uniswap v3 pays unless the makers'
 /// quotes are fresh in the simulated block. The fresh path is tried only when the swap is large
@@ -86,11 +87,17 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// @param maxRecenterMoveBps The most one `recenter` may move the range's centre, in basis points
     /// of price: a recentre that would move it further reverts. The curator's rebalances are not
     /// bound by it. At least one.
-    /// @param v3Pool The Uniswap v3 pool every swap is priced against and falls back to: the
-    /// USDC/WETH 0.05% pool, whose token0 and token1 are the vault's currency0 and currency1.
+    /// @param v3Pool The Uniswap v3 pool every swap is priced against and falls back to: the pair's
+    /// deepest one, whose token0 and token1 are the vault's currency0 and currency1.
     /// @param edgeBps The fresh path is tried when the swap's value in wei times this, over 10,000,
     /// is at least `premiumGas` times the transaction's gas price. The edge, in basis points of the
     /// swap, that the fresh path is expected to earn over Uniswap v3.
+    /// @param ethPool Where the swap's value in wei comes from when neither currency is WETH: a
+    /// Uniswap v3 pool of WETH and exactly one of the vault's two currencies (for USDC/WBTC, the USDC/WETH
+    /// 0.05% pool). The swap's amount of that currency is converted to wei at the pool's spot price,
+    /// which is enough for a gate on gas. Zero when the reference's base token is WETH: the value is then
+    /// the WETH side of the swap. The constructor cannot tell that the pool's other token is WETH, so the
+    /// deployment must name a pool of WETH.
     /// @param premiumGas The gas the fresh path costs more than the Uniswap v3 path, in the gate above.
     /// @param swapGasReserve When the fresh path is to be tried, the gas that must be left: at
     /// least what the block reference's read needs (`minReadGas`) and the rest of the path. Below it
@@ -106,6 +113,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         uint256 edgeBps;
         uint256 premiumGas;
         uint256 swapGasReserve;
+        address ethPool;
     }
 
     /// @dev The most `lpShareBps` can be.
@@ -116,6 +124,17 @@ contract AggregatorVaultHook is RecenteringVaultHook {
 
     /// @dev The Uniswap v3 side's values, packed by `AggregatorLib.packV3`.
     uint256 internal immutable _v3Config;
+
+    /// @dev The ETH pool and which tokens it prices, packed by `AggregatorLib.packEth`.
+    uint256 internal immutable _ethConfig;
+
+    /// @notice The pool the swap's value in wei is taken from, when neither currency is WETH. Emitted
+    /// by the constructor only, because the hook has no room for a getter of its own: read it here, or
+    /// from the constructor's arguments.
+    /// @param ethPool The Uniswap v3 pool of WETH and one of the vault's currencies.
+    /// @param tokenIsCurrency0 Whether the currency it prices is currency0.
+    /// @param tokenIsPoolToken0 Whether that currency is the pool's token0.
+    event EthPoolSet(address indexed ethPool, bool tokenIsCurrency0, bool tokenIsPoolToken0);
 
     error InvalidAggregation();
 
@@ -145,18 +164,36 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         _aggregation =
             AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound, a.maxRecenterMoveBps);
         _v3Config = AggregatorLib.packV3(a.v3Pool, a.edgeBps, a.premiumGas, a.swapGasReserve);
+        _ethConfig = _packEthPool(a.ethPool, p.currency0, p.currency1);
+        if (a.ethPool != address(0)) {
+            emit EthPoolSet(a.ethPool, _ethConfig >> 160 & 1 == 1, _ethConfig >> 161 & 1 == 1);
+        }
+    }
+
+    /// @dev The ETH pool's word: the pool must hold exactly one of the vault's two currencies, which
+    /// is the token whose amount is converted to wei. Zero for no pool.
+    function _packEthPool(address ethPool, Currency currency0, Currency currency1) private view returns (uint256) {
+        if (ethPool == address(0)) return 0;
+        address token0 = IUniswapV3PoolTokens(ethPool).token0();
+        address token1 = IUniswapV3PoolTokens(ethPool).token1();
+        (address c0, address c1) = (Currency.unwrap(currency0), Currency.unwrap(currency1));
+        bool firstIsOurs = token0 == c0 || token0 == c1;
+        bool secondIsOurs = token1 == c0 || token1 == c1;
+        if (firstIsOurs == secondIsOurs) revert InvalidAggregation();
+        address priced = firstIsOurs ? token0 : token1;
+        return AggregatorLib.packEth(ethPool, priced == c0, firstIsOurs);
     }
 
     /// @notice What the swap path was deployed with, in one word. `AggregatorLib.unpack` gives the
     /// values of `Aggregation` back.
     function aggregation() external view returns (uint256) {
-        return _aggregation;
+        return _config().aggregation;
     }
 
     /// @notice What the Uniswap v3 side was deployed with, in one word: `AggregatorLib.unpackV3`
     /// gives the pool, `edgeBps`, `premiumGas` and `swapGasReserve` back.
     function v3Config() external view returns (uint256) {
-        return _v3Config;
+        return _config().v3Config;
     }
 
     //-------------------//
@@ -186,7 +223,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// from the reading: a swap's price moves are the position's own, but nothing else brings the
     /// pool back to the reference.
     function _recenterPoolBound() internal view override returns (uint256) {
-        return uint24(_aggregation >> 216);
+        return uint24(_config().aggregation >> 216);
     }
 
     /// @dev One recentre moves the range's centre `maxRecenterMoveBps` at most. A reference that
@@ -194,7 +231,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// curator's to follow.
     function _checkRecenterMove(int24 lower, int24 upper, int24 tickLower_, int24 tickUpper_) internal view override {
         uint256 moveBps = RecenterLib.moveBps(lower, upper, tickLower_, tickUpper_);
-        if (moveBps > uint16(_aggregation >> 240)) revert RecenterTooFar(moveBps);
+        if (moveBps > uint16(_config().aggregation >> 240)) revert RecenterTooFar(moveBps);
     }
 
     /// @dev With the position removed the pool is empty: the vault is its only liquidity
@@ -236,7 +273,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         if (
             msg.sender != address(this)
                 && (msg.sig != AggregatorLib.uniswapV3SwapCallback.selector
-                    || msg.sender != address(uint160(_v3Config)))
+                    || msg.sender != address(uint160(_config().v3Config)))
         ) revert OnlySelf();
         _toLibrary();
     }
@@ -305,7 +342,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
 
     function _config() internal view returns (AggregatorLib.Vault memory) {
         return AggregatorLib.Vault(
-            poolManager, blockReference, _aggregation, _v3Config, _position.tickLower, _position.tickUpper
+            poolManager, blockReference, _aggregation, _v3Config, _ethConfig, _position.tickLower, _position.tickUpper
         );
     }
 }
