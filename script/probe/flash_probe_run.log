@@ -1,0 +1,43 @@
+=== weth-in $1000 at 19:49 ===
+weth-in: 594805306096574720 raw in (about $1000.0), max loss 713766367315889 raw ($1.2), probe holds 800000000000000 raw of token A, ETH/USD 1681.22
+head 26494096, base fee 0.244 gwei, max fee 0.400, tip 0.050
+attempt 0: not in block 26494097
+{"tx": "0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856", "block": 26494103, "index": 150, "status": 1, "gas_used": 1681620, "effective_gas_price": 343935462, "attempt": 6}
+verify: python3 script/probe/send_flash_probe.py verify 0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856
+=== usdc-in $1000 at 19:51 ===
+usdc-in: 1000000000 raw in (about $1000.0), max loss 1200000 raw ($1.2), probe holds 1800000 raw of token A, ETH/USD 1679.53
+head 26494103, base fee 0.294 gwei, max fee 0.400, tip 0.050
+{"tx": "0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115", "block": 26494104, "index": 75, "status": 1, "gas_used": 1674778, "effective_gas_price": 336818864, "attempt": 0}
+verify: python3 script/probe/send_flash_probe.py verify 0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115
+block 26494103  builder 'Titan (titanbuilder.xyz)'  probe tx at index 150 of 200  status 1
+gas 1681620  price 0.3439 gwei  cost 0.000578 ETH
+   114 update  0x07f04d0346a8b8584d4c35d88b4af42de34d8e71 via registry  0xda35c4d73133fa73a607ae884d935576328e25c23e71e37b1bf2370de987bf99
+   115 update  0x07f04d0346a8b8584d4c35d88b4af42de34d8e71 via registry  0x32ed97f6315f41e561a5755bd92158fa02cde8e790859d65eebf2ccce434d72f
+   116 update  Kipseli    via registry  0x37cc2932d747b6740780fdb61e860329a8c47e41ad86e757823190998114d120
+   117 update  0x07f04d0346a8b8584d4c35d88b4af42de34d8e71 via registry  0x65f2227c62ccd75e37404c23e5e215ed131046e1d1e814c34634aefa15ce0056
+   118 update  0x07f04d0346a8b8584d4c35d88b4af42de34d8e71 via registry  0xdb7edf78e5f6f03f5ae97ecb83d9522ff59d991b8c4d26b8f16730593980b817
+   147 update  0xb09999a44e3240193193be9dd99cc73c8cc945a6 via registry  0x1551844e1993148e60b3ca7f8d310053f41615d4c3f47b5bb8d0a753c8fb9778
+   148 update  ElZorro    via registry  0xd4f469d655f14fc738089cdd7dd603dd41a1e49bc2f4f4ab5bf6d47e650cdd93
+   149 update  Tempest    via registry  0xacd6b32e8205fb659760f5e4618609b5f68ac5b4960b3ce82241eff314f6eae1
+  (150 transactions before the probe's; makers updated before it: 5)
+
+PathFilled (the hook): makers  v3Quote 998425359
+direction weth-in  amount in 0.5948053060965747 (WETH)
+first leg out 998.778261  v3 quote 998.425359  vs the v3 quote +3.53 bps
+back on v3 0.5943928957398038  round trip loss 0.000412410356770897 = 6.93 bps of the amount
+makers moving tokens in the transaction: Goliath, Bebop, ElZorro, Kipseli, Tempest
+updates landed before the transaction for 5 makers: 0x07f04d0346a8b8584d4c35d88b4af42de34d8e71, Kipseli, 0xb09999a44e3240193193be9dd99cc73c8cc945a6, ElZorro, Tempest
+block 26494104  builder 'Titan (titanbuilder.xyz)'  probe tx at index 75 of 280  status 1
+gas 1674778  price 0.3368 gwei  cost 0.000564 ETH
+    71 update  0xb09999a44e3240193193be9dd99cc73c8cc945a6 via registry  0x14bc03c2b7fe2740f63235c7fe12acb0c2808bc3098983fb338501f4238f37ad
+    72 update  ElZorro    via registry  0xd6d48c9ca0f6668c7b63decbf7cc1d0af1d77601f271f5833db51ac3d889ad0b
+    73 update  Kipseli    via registry  0x1b41fd57e77e2313a400d27a7937138281001c2452e93485bbeda8b4a33b9ac4
+    74 update  Tempest    via registry  0x4c371dccb98ebd5c91fbeda0a32beb47a3cd1c412228a3c752e5964abb3be66b
+  (75 transactions before the probe's; makers updated before it: 4)
+
+PathFilled (the hook): makers  v3Quote 595385329402565337
+direction usdc-in  amount in 1000.0 (USDC)
+first leg out 0.5957205376124813  v3 quote 0.5953853294025654  vs the v3 quote +5.63 bps
+back on v3 999.515927  round trip loss 0.484073 = 4.84 bps of the amount
+makers moving tokens in the transaction: Goliath, Bebop, ElZorro, Kipseli, Tempest
+updates landed before the transaction for 4 makers: 0xb09999a44e3240193193be9dd99cc73c8cc945a6, ElZorro, Kipseli, Tempest
