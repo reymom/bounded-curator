@@ -4,12 +4,14 @@ pragma solidity ^0.8.26;
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {Position} from "@uniswap/v4-core/src/libraries/Position.sol";
 import {ProtocolFeeLibrary} from "@uniswap/v4-core/src/libraries/ProtocolFeeLibrary.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {SwapMath} from "@uniswap/v4-core/src/libraries/SwapMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "@uniswap/v4-core/src/libraries/TransientStateLibrary.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -68,14 +70,17 @@ interface IUniswapV3Price {
 /// a maker cannot store a reading while they run. Every later swap, recentre and curator intent of
 /// the block uses that reading.
 ///
-/// Uniswap v3 comes first. The swap is quoted on the Uniswap v3 pool the vault was deployed with, the
-/// deepest one of the pair, for its whole input (the revert-quote pattern), and everything above is the fresh path, which runs in a call
-/// the vault makes to itself and is kept only when the swapper ends with more than that quote. It is
+/// The baseline comes first. The swap is quoted for its whole input (the revert-quote pattern) on the
+/// Uniswap v3 pool the vault was deployed with and, when it has one, on a hookless Uniswap v4 pool of
+/// the same two currencies, given by fee and tick spacing; the baseline is the larger of the two
+/// outputs. Everything above is the fresh path, which runs in a call
+/// the vault makes to itself and is kept only when the swapper ends with more than the baseline. It is
 /// tried only when the swap's value in wei times `edgeBps` covers `premiumGas` at the transaction's gas
 /// price, and only with `gasReserve` gas left. A pair with WETH in it takes the value from the WETH side of
 /// the swap; any other pair converts one of its tokens to wei at the spot price of a Uniswap v3 pool. In every other case, including a block whose makers
-/// are stale, the whole input is swapped on Uniswap v3 and the pool's position does not trade, so the
-/// swapper receives at least what Uniswap v3 pays for the same input at the same state, before gas.
+/// are stale, the whole input is swapped on the venue that gave the baseline and the pool's position does not trade, so the
+/// swapper receives at least what the better of the two Uniswap pools pays for the same input at the same state, before gas.
+/// The v4 venue's currencies are ERC-20s, like the vault's: a pool of native ETH is out of scope.
 ///
 /// What a maker can and cannot do to a swap:
 /// - Each leg is a call the vault makes to itself with `legGas`, so a maker that reverts, burns
@@ -88,7 +93,7 @@ interface IUniswapV3Price {
 /// - A maker's part must pay, on average, no worse than the swapper's price limit.
 /// - The position's part is only what its range holds up to the price where it stops paying more
 ///   than the makers. When no maker fills the rest, the fresh path reverts `NoMakerFill`, with the gate
-///   open or shut, and the swap goes to Uniswap v3: the PoolManager's own swap is never given input
+///   open or shut, and the swap goes to the baseline venue: the PoolManager's own swap is never given input
 ///   the range cannot take.
 /// - A leg pays the maker from the PoolManager's balance of the input currency, before the
 ///   swapper pays in. A leg larger than that balance fails like any other.
@@ -107,6 +112,9 @@ library AggregatorLib {
     /// Same for `dust1`.
     /// @param tickLower Lower tick of the vault's position. Same for `tickUpper`.
     /// @param v3Pool The Uniswap v3 pool the swap is quoted on and falls back to.
+    /// @param v4Fee The fee of the hookless Uniswap v4 pool of the vault's two currencies that is the
+    /// second baseline venue. Meaningful only when `v4TickSpacing` is not zero.
+    /// @param v4TickSpacing That pool's tick spacing: zero when the vault has no second venue.
     /// @param edgeBps The fresh path's expected edge over Uniswap v3, in basis points of the swap.
     /// @param premiumGas The gas the fresh path costs more than the Uniswap v3 path.
     /// @param gasReserve The gas that must be left when the fresh path is tried.
@@ -124,6 +132,8 @@ library AggregatorLib {
         int24 tickLower;
         int24 tickUpper;
         address v3Pool;
+        uint24 v4Fee;
+        int24 v4TickSpacing;
         uint256 edgeBps;
         uint256 premiumGas;
         uint256 gasReserve;
@@ -134,8 +144,8 @@ library AggregatorLib {
 
     /// @notice What the vault passes on each call: its PoolManager and block reference, the swap
     /// path's deployment values packed in one word (`pack`), the Uniswap v3 side's in another
-    /// (`packV3`), the pool that prices the pair in WETH in a third (`packEth`), and where its
-    /// position is.
+    /// (`packV3`), the pool that prices the pair in WETH, and the hookless v4 venue, in a third (`packEth`
+    /// and `packV4`), and where its position is.
     struct Vault {
         IPoolManager manager;
         BlockReference blockReference;
@@ -163,6 +173,16 @@ library AggregatorLib {
         uint256 curveOut;
     }
 
+    /// @notice Who filled a swap.
+    /// @param Makers The fresh path: the makers and the vault's own position.
+    /// @param V3 The Uniswap v3 pool, the baseline venue that paid at least as much as the v4 one.
+    /// @param V4 The hookless Uniswap v4 pool, when it paid more than the v3 one.
+    enum Venue {
+        Makers,
+        V3,
+        V4
+    }
+
     /// @dev Token amounts in a v4 pool fit a signed 128-bit balance change.
     uint256 internal constant MAX_AMOUNT = uint256(uint128(type(int128).max));
     uint256 internal constant BPS = 10_000;
@@ -179,6 +199,10 @@ library AggregatorLib {
     bytes32 internal constant V3_POOL_SLOT = bytes32(uint256(keccak256("AggregatorVaultHook.v3Pool")) - 1);
     uint256 internal constant V3_QUOTING = 1;
     uint256 internal constant V3_SWAPPING = 2;
+    /// @notice The most gas the hookless v4 pool's quote may use. A swap that needs more is not
+    /// priced on that pool (the quote reads as no venue), and the swap reverts when it starts with
+    /// less than this and the 64th a call keeps back, so a gas estimate covers the whole quote.
+    uint256 internal constant V4_QUOTE_GAS = 250_000;
 
     /// @notice The hook's part of a swap, as Uniswap's aggregator hooks report it.
     /// @dev The event of `IAggregatorHook` in Uniswap's v4-hooks-public (MIT), commit c45509f,
@@ -188,25 +212,40 @@ library AggregatorLib {
     /// @param swapFee The depositors' share charged on the hook's part, in hundredths of a basis point.
     event HookSwap(PoolId indexed poolId, address indexed sender, int256 amount0, int256 amount1, uint24 swapFee);
 
-    /// @notice Which path filled a swap, and what Uniswap v3 would have paid for it.
-    /// @param fresh True when the makers and the pool's position filled it, false when Uniswap v3 did.
-    /// @param v3Quote What Uniswap v3's pool pays for the whole input, at the swap's own state.
-    event PathFilled(PoolId indexed poolId, address indexed sender, bool fresh, uint256 v3Quote);
+    /// @notice Which venue filled a swap, and what each baseline venue would have paid for it.
+    /// @param venue The makers and the pool's position (the fresh path), the Uniswap v3 pool or the
+    /// hookless Uniswap v4 pool. The baseline is the larger of the two quotes below, and the fresh
+    /// path fills only when it pays more than that.
+    /// @param v3Quote What Uniswap v3's pool pays for the whole input, at the swap's own state. Zero
+    /// when the vault has a v4 venue and the v3 pool cannot take the whole input.
+    /// @param v4Quote What the hookless Uniswap v4 pool pays for the whole input, at the swap's own
+    /// state: zero when the vault has no such venue, or it cannot take the whole input within the
+    /// swapper's price limit and the quote's gas.
+    event PathFilled(PoolId indexed poolId, address indexed sender, Venue venue, uint256 v3Quote, uint256 v4Quote);
 
     /// @notice The block has no reading of the price reference and one does not form. Only inside
-    /// the fresh path, where it sends the swap to Uniswap v3.
+    /// the fresh path, where it sends the swap to the baseline venue.
     error NoFreshPrice();
     /// @notice The fresh path was to be tried with less gas left than `gasReserve`.
     error GasReserveNotMet(uint256 gasLeft, uint256 gasReserve);
-    /// @notice The fresh path pays the swapper no more than Uniswap v3 would.
-    error NotBetterThanV3(uint256 net, uint256 v3Quote);
+    /// @notice The fresh path pays the swapper no more than the better of the baseline venues would.
+    error NotBetterThanBaseline(uint256 net, uint256 baseline);
     /// @notice Uniswap v3's pool did not answer the quote as a quote.
     error V3QuoteFailed();
     /// @notice Uniswap v3's pool cannot take the whole input within the swapper's price limit.
     error V3CannotFill(uint256 filled, uint256 wanted);
-    /// @notice What the PoolManager credited or debited the vault for the Uniswap v3 leg is not
-    /// what the pool said it paid.
+    /// @notice What the PoolManager credited or debited the vault for a baseline venue's leg, the
+    /// Uniswap v3 pool or the hookless v4 pool, is not what the pool said it paid.
     error V3Shortfall(uint256 credited, uint256 paid);
+    /// @notice The vault has a hookless v4 venue and neither it nor the Uniswap v3 pool can take the
+    /// whole input within the swapper's price limit.
+    error NoBaselineVenue();
+    /// @notice The hookless v4 pool cannot take the whole input within the swapper's price limit.
+    error V4CannotFill(uint256 filled, uint256 wanted);
+    /// @notice The swap starts with less gas than the v4 quote may use.
+    error V4QuoteGasTooLow(uint256 gasLeft, uint256 needed);
+    /// @notice The configured hookless v4 pool is not a valid, initialised pool of the vault's two currencies.
+    error InvalidV4Baseline();
     /// @notice The callback of Uniswap v3's swap came from another contract or outside the vault's swap.
     error UnauthorizedV3Callback();
     error UnexpectedV3Deltas();
@@ -250,14 +289,17 @@ library AggregatorLib {
     }
 
     /// @notice Fills an exact-input swap, in `beforeSwap`: from the makers and the pool's own
-    /// liquidity when that pays the swapper more than Uniswap v3 does, and from Uniswap v3 otherwise.
-    /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. First Uniswap v3's
-    /// price for the whole input is taken, `quote`. The fresh path is tried only when the swap is
-    /// large enough to pay for its gas at this transaction's gas price (`_worthTrying`), and then
-    /// only with `gasReserve` left, so that a gas limit estimated on a block whose makers are
-    /// stale is enough for one whose makers are fresh. The fresh path runs in a call the hook makes
-    /// to itself (`fresh`): when it reverts for any reason, including that its total does not
-    /// beat `quote`, everything in it is undone and the whole input goes to Uniswap v3.
+    /// liquidity when that pays the swapper more than the baseline does, and from the baseline
+    /// venue that pays most otherwise.
+    /// @dev Runs inside `beforeSwap`, with the PoolManager unlocked by the swapper. First the
+    /// baseline for the whole input is taken: Uniswap v3's quote and, when the vault has a hookless
+    /// v4 venue, that pool's (`_quoteV4`), whichever is larger, `quote`. The fresh path is tried
+    /// only when the swap is large enough to pay for its gas at this transaction's gas price
+    /// (`_worthTrying`), and then only with `gasReserve` left, so that a gas limit estimated on a
+    /// block whose makers are stale is enough for one whose makers are fresh. The fresh path runs in
+    /// a call the hook makes to itself (`freshFill`): when it reverts for any reason, including that
+    /// its total does not beat `quote`, everything in it is undone and the whole input goes to the
+    /// venue that gave `quote`, Uniswap v3 on a tie.
     /// What it returns closes the vault's balance at the PoolManager: the input the hook's part
     /// took, and the output it paid in less the depositors' share, which is donated.
     /// @param sender The swapper, as the PoolManager names it.
@@ -271,27 +313,42 @@ library AggregatorLib {
         if (params.amountSpecified >= 0) revert ExactOutputNotSupported();
         uint256 amountIn = uint256(-params.amountSpecified);
         if (amountIn > MAX_AMOUNT) revert AmountTooLarge();
-        bool zeroForOne = params.zeroForOne;
-        uint256 quote = _quoteV3(c, zeroForOne, amountIn, _v3Limit(params));
+        (uint256 v3Quote, uint256 v4Quote) = _quotes(c, key, params.zeroForOne, amountIn, _v3Limit(params));
+        // The baseline is the better venue's output; Uniswap v3 on a tie.
+        uint256 quote = v4Quote > v3Quote ? v4Quote : v3Quote;
 
-        Currency currencyIn = zeroForOne ? key.currency0 : key.currency1;
-        if (_worthTrying(c, currencyIn, zeroForOne, amountIn, quote)) {
+        if (_worthTrying(c, params.zeroForOne ? key.currency0 : key.currency1, params.zeroForOne, amountIn, quote)) {
             if (gasleft() < c.gasReserve) revert GasReserveNotMet(gasleft(), c.gasReserve);
             (bool ok, uint256 first, uint256 second) = _callSelf(
                 abi.encodeWithSelector(AggregatorLib.freshFill.selector, v, key, sender, params, quote), gasleft()
             );
             if (ok) {
-                emit PathFilled(key.toId(), sender, true, quote);
+                emit PathFilled(key.toId(), sender, Venue.Makers, v3Quote, v4Quote);
                 return (int128(int256(first)), int128(int256(second)));
             }
         }
-        (specified, unspecified) = _fillV3(c, key, sender, params, amountIn);
-        emit PathFilled(key.toId(), sender, false, quote);
+        (specified, unspecified) = _fillBaseline(c, key, sender, params, amountIn, v4Quote > v3Quote);
+        emit PathFilled(key.toId(), sender, v4Quote > v3Quote ? Venue.V4 : Venue.V3, v3Quote, v4Quote);
+    }
+
+    /// @dev What each baseline venue pays for `amountIn`: Uniswap v3's, which with a v4 venue is zero
+    /// when the pool cannot fill and otherwise reverts, and the v4 venue's, zero without one. Reverts
+    /// `NoBaselineVenue` when there is a v4 venue and both are zero.
+    function _quotes(Config memory c, PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint160 limit)
+        private
+        returns (uint256 v3Quote, uint256 v4Quote)
+    {
+        bool hasV4 = c.v4TickSpacing != 0;
+        v3Quote = _quoteV3(c, zeroForOne, amountIn, limit, hasV4);
+        if (hasV4) {
+            v4Quote = _quoteV4(c, key, zeroForOne, amountIn, limit);
+            if (v3Quote == 0 && v4Quote == 0) revert NoBaselineVenue();
+        }
     }
 
     /// @notice The fresh path of `fill`: the makers' dust sales and the reading they wake, the part
     /// the pool's position takes, and the rest from the makers, and a check that the swapper ends
-    /// with more than `quote`, Uniswap v3's output for the whole input.
+    /// with more than `quote`, the better baseline venue's output for the whole input.
     /// @dev Runs as a call the hook makes to itself, which its fallback passes on to this function
     /// (the hook is at the size limit, so it has no function of its own for it), and reverts when no reading forms,
     /// when no maker fills the rest at no less than what `quote` needs, or when the total does not
@@ -330,7 +387,7 @@ library AggregatorLib {
         }
         if (f.makerOut > MAX_AMOUNT) revert AmountTooLarge();
         uint256 net = f.makerOut - f.makerOut * f.shareBps / BPS + f.curveOut;
-        if (net <= quote) revert NotBetterThanV3(net, quote);
+        if (net <= quote) revert NotBetterThanBaseline(net, quote);
         return _close(c, key, sender, params.zeroForOne, f);
     }
 
@@ -426,11 +483,11 @@ library AggregatorLib {
     }
 
     //-----------------//
-    // Uniswap v3 leg  //
+    // Baseline legs   //
     //-----------------//
 
     /// @dev The swapper's price limit as Uniswap v3 takes it, which must lie strictly inside its
-    /// bounds: a limit outside them is the bound.
+    /// bounds: a limit outside them is the bound. The hookless v4 venue takes the same limit.
     function _v3Limit(SwapParams calldata params) private pure returns (uint160 limit) {
         limit = params.sqrtPriceLimitX96;
         if (params.zeroForOne) {
@@ -444,13 +501,20 @@ library AggregatorLib {
     /// callback reverts with the amounts it was asked to settle, so nothing moves. The same pattern
     /// as `_quoteViaPoolCallRevertData` of `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT),
     /// commit c45509f, src/aggregator-hooks/implementations/UniswapV3/UniswapV3Aggregator.sol.
-    /// Reverts when the pool cannot take the whole input within `limit`.
-    function _quoteV3(Config memory c, bool zeroForOne, uint256 amountIn, uint160 limit) private returns (uint256 out) {
+    /// Reverts when the pool cannot take the whole input within `limit`, unless `soft`, which is
+    /// when the vault has another venue: the quote is then zero, no venue.
+    function _quoteV3(Config memory c, bool zeroForOne, uint256 amountIn, uint160 limit, bool soft)
+        private
+        returns (uint256 out)
+    {
         _setV3Mode(c.v3Pool, V3_QUOTING);
         (bool success, bytes memory ret) =
             c.v3Pool.call(abi.encodeCall(IUniswapV3Swap.swap, (address(this), zeroForOne, int256(amountIn), limit, "")));
         _setV3Mode(address(0), 0);
-        if (success || ret.length != 68 || bytes4(ret) != QuoteRevert.selector) revert V3QuoteFailed();
+        if (success || ret.length != 68 || bytes4(ret) != QuoteRevert.selector) {
+            if (soft) return 0;
+            revert V3QuoteFailed();
+        }
         int256 amount0;
         int256 amount1;
         assembly ("memory-safe") {
@@ -458,37 +522,127 @@ library AggregatorLib {
             amount1 := mload(add(ret, 68))
         }
         (int256 paidIn, int256 paidOut) = zeroForOne ? (amount0, amount1) : (amount1, amount0);
-        if (paidIn != int256(amountIn) || paidOut > 0) revert V3CannotFill(uint256(paidIn), amountIn);
+        if (paidIn != int256(amountIn) || paidOut > 0) {
+            if (soft) return 0;
+            revert V3CannotFill(uint256(paidIn), amountIn);
+        }
         return uint256(-paidOut);
     }
 
-    /// @dev Gives the whole input to Uniswap v3 and returns the delta that takes it off the swap, so
-    /// the PoolManager's own swap trades nothing and the pool's position does not move. The pool
-    /// sends its output to the PoolManager, which is synced for it first, and takes its input from
-    /// the PoolManager in the callback (`v3Callback`). What the PoolManager credited to the vault
+    /// @dev The hookless v4 venue's key: the vault's two currencies at the configured fee and tick spacing.
+    function _v4Key(Config memory c, PoolKey calldata key) private pure returns (PoolKey memory) {
+        return PoolKey(key.currency0, key.currency1, c.v4Fee, c.v4TickSpacing, IHooks(address(0)));
+    }
+
+    /// @dev What the hookless v4 pool pays for `amountIn` at the swap's own state, or zero when it
+    /// cannot say: it is not initialised, cannot take the whole input within `limit`, or needs more
+    /// than `V4_QUOTE_GAS`. The PoolManager is unlocked by the swapper, so the vault, which is the caller
+    /// of a call it makes to itself (`quoteV4`), may swap on any pool; that call reverts with the
+    /// deltas, which undoes the swap and every balance it opened. The pattern is the V4Quoter's
+    /// (`_quoteExactInputSingle` and `QuoterRevert`) in Uniswap's v4-periphery (MIT), commit
+    /// 3779387e5d296f39df543d23524b050f89a62917, src/lens/V4Quoter.sol, with the call to itself in
+    /// place of its own unlock. Reverts when the swap starts with less gas than the quote may use,
+    /// so a gas estimate covers it; the call is given that much and no more, so a pool that crosses
+    /// too many ticks is no venue and never takes the swap's gas.
+    function _quoteV4(Config memory c, PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint160 limit)
+        private
+        returns (uint256)
+    {
+        if (gasleft() < V4_QUOTE_GAS * 64 / 63) revert V4QuoteGasTooLow(gasleft(), V4_QUOTE_GAS * 64 / 63);
+        bytes memory data = abi.encodeWithSelector(
+            AggregatorLib.quoteV4.selector, c.manager, _v4Key(c, key), zeroForOne, amountIn, limit
+        );
+        bool ok;
+        uint256 size;
+        bytes32 head;
+        int256 amount0;
+        int256 amount1;
+        assembly ("memory-safe") {
+            let out := mload(0x40)
+            ok := call(V4_QUOTE_GAS, address(), 0, add(data, 32), mload(data), out, 68)
+            size := returndatasize()
+            head := mload(out)
+            amount0 := mload(add(out, 4))
+            amount1 := mload(add(out, 36))
+        }
+        if (ok || size != 68 || bytes4(head) != QuoteRevert.selector) return 0;
+        // The swapper's side of a swap: the input is a debit, the output a credit.
+        (int256 paidIn, int256 paidOut) = zeroForOne ? (amount0, amount1) : (amount1, amount0);
+        if (paidIn != -int256(amountIn) || paidOut <= 0) return 0;
+        return uint256(paidOut);
+    }
+
+    /// @notice The hookless v4 venue's quote: a swap of `key` for the whole input, which always
+    /// reverts with the amounts the PoolManager says the vault owes and is owed.
+    /// @dev Only the vault makes this call, to itself, through its fallback; `_quoteV4` reads the
+    /// revert. The PoolManager must be unlocked, which it is inside a swap's `beforeSwap`.
+    function quoteV4(IPoolManager manager, PoolKey memory key, bool zeroForOne, uint256 amountIn, uint160 limit)
+        external
+    {
+        BalanceDelta delta = manager.swap(key, SwapParams(zeroForOne, -int256(amountIn), limit), "");
+        revert QuoteRevert(delta.amount0(), delta.amount1());
+    }
+
+    /// @dev Gives the whole input to the baseline venue that quoted most, Uniswap v3 or the hookless
+    /// v4 pool, and returns the delta that takes it off the swap, so
+    /// the PoolManager's own swap trades nothing and the pool's position does not move. Uniswap v3
+    /// sends its output to the PoolManager, which is synced for it first, and takes its input
+    /// from the PoolManager in the callback (`uniswapV3SwapCallback`). The v4 pool is swapped through
+    /// the PoolManager itself, in the vault's name: the vault owes the input and is owed the output,
+    /// which the delta the hook returns then settles, and no token moves. What the PoolManager credited to the vault
     /// and what it was debited are measured, not taken from the pool's word. The take and settle
-    /// follow `_conductSwap` of `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT), commit
+    /// of the v3 leg follow `_conductSwap` of `UniswapV3Aggregator` in Uniswap's v4-hooks-public (MIT), commit
     /// c45509f, src/aggregator-hooks/implementations/UniswapV3/UniswapV3Aggregator.sol.
-    /// No depositors' share is taken: Uniswap v3's own liquidity providers are paid by its fee.
-    function _fillV3(
+    /// No depositors' share is taken: the pools' own liquidity providers are paid by their fee.
+    function _fillBaseline(
         Config memory c,
         PoolKey calldata key,
         address sender,
         SwapParams calldata params,
-        uint256 amountIn
+        uint256 amountIn,
+        bool viaV4
     ) private returns (int128 specified, int128 unspecified) {
-        bool zeroForOne = params.zeroForOne;
-        (Currency currencyIn, Currency currencyOut) =
-            zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
-        int256 inBefore = c.manager.currencyDelta(address(this), currencyIn);
-        int256 outBefore = c.manager.currencyDelta(address(this), currencyOut);
-        uint256 out = _swapOnV3(c, key, zeroForOne, amountIn, _v3Limit(params));
-        _checkCredited(c, currencyIn, currencyOut, inBefore, outBefore, amountIn, out);
+        uint256 out = _swapChecked(c, key, params, amountIn, viaV4);
         specified = int128(uint128(amountIn));
         unspecified = -int128(uint128(out));
         (int256 delta0, int256 delta1) =
-            zeroForOne ? (-int256(amountIn), int256(out)) : (int256(out), -int256(amountIn));
+            params.zeroForOne ? (-int256(amountIn), int256(out)) : (int256(out), -int256(amountIn));
         emit HookSwap(key.toId(), sender, delta0, delta1, 0);
+    }
+
+    /// @dev The swap on the chosen venue, and the check that the vault's balance at the PoolManager
+    /// moved by the input and the output, as the PoolManager says. Returns the output.
+    function _swapChecked(
+        Config memory c,
+        PoolKey calldata key,
+        SwapParams calldata params,
+        uint256 amountIn,
+        bool viaV4
+    ) private returns (uint256 out) {
+        (Currency currencyIn, Currency currencyOut) =
+            params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+        int256 inBefore = c.manager.currencyDelta(address(this), currencyIn);
+        int256 outBefore = c.manager.currencyDelta(address(this), currencyOut);
+        out = viaV4
+            ? _swapOnV4(c, key, params.zeroForOne, amountIn, _v3Limit(params))
+            : _swapOnV3(c, key, params.zeroForOne, amountIn, _v3Limit(params));
+        _checkCredited(c, currencyIn, currencyOut, inBefore, outBefore, amountIn, out);
+    }
+
+    /// @dev The swap on the hookless v4 pool, in the vault's name, for the whole input within `limit`.
+    /// Returns what it pays. It reverts when the pool cannot take the whole input.
+    function _swapOnV4(Config memory c, PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint160 limit)
+        private
+        returns (uint256 out)
+    {
+        BalanceDelta delta = c.manager.swap(_v4Key(c, key), SwapParams(zeroForOne, -int256(amountIn), limit), "");
+        (int256 paidIn, int256 paidOut) =
+            zeroForOne ? (delta.amount0(), delta.amount1()) : (delta.amount1(), delta.amount0());
+        if (paidIn != -int256(amountIn) || paidOut <= 0) {
+            revert V4CannotFill(paidIn < 0 ? uint256(-paidIn) : 0, amountIn);
+        }
+        out = uint256(paidOut);
+        if (out > MAX_AMOUNT) revert AmountTooLarge();
     }
 
     /// @dev The swap on Uniswap v3, which sends its output to the PoolManager and takes its input
@@ -678,6 +832,34 @@ library AggregatorLib {
         return uint256(uint160(ethPool)) | (tokenIsCurrency0 ? 1 << 160 : 0) | (tokenIsPoolToken0 ? 1 << 161 : 0);
     }
 
+    /// @notice The hookless v4 venue's values, to be added to the ETH pool's word (`packEth`) in its
+    /// bits 162 and up: 24 bits of tick spacing, then 24 bits of fee. Zero for no venue.
+    /// @dev Reverts `InvalidV4Baseline` for a fee or tick spacing a pool cannot have, a fee without a
+    /// tick spacing, or a pool of the vault's two currencies that is not initialised.
+    function packV4(IPoolManager manager, Currency currency0, Currency currency1, uint24 fee, int24 tickSpacing)
+        internal
+        view
+        returns (uint256)
+    {
+        if (tickSpacing == 0) {
+            if (fee != 0) revert InvalidV4Baseline();
+            return 0;
+        }
+        if (
+            tickSpacing < TickMath.MIN_TICK_SPACING || tickSpacing > TickMath.MAX_TICK_SPACING
+                || fee > LPFeeLibrary.MAX_LP_FEE
+        ) revert InvalidV4Baseline();
+        PoolKey memory venue = PoolKey(currency0, currency1, fee, tickSpacing, IHooks(address(0)));
+        (uint160 sqrtPriceX96,,,) = manager.getSlot0(venue.toId());
+        if (sqrtPriceX96 == 0) revert InvalidV4Baseline();
+        return uint256(uint24(tickSpacing)) << 162 | uint256(fee) << 186;
+    }
+
+    /// @notice The values of `packV4`, apart again.
+    function unpackV4(uint256 ethConfig) external pure returns (uint24 fee, int24 tickSpacing) {
+        return (uint24(ethConfig >> 186), int24(uint24(ethConfig >> 162)));
+    }
+
     /// @notice The values of `packEth`, apart again.
     function unpackEth(uint256 ethConfig)
         external
@@ -727,6 +909,8 @@ library AggregatorLib {
         c.dust0 = uint88(v.aggregation >> 40);
         c.dust1 = uint88(v.aggregation >> 128);
         c.v3Pool = address(uint160(v.v3Config));
+        c.v4TickSpacing = int24(uint24(v.ethConfig >> 162));
+        c.v4Fee = uint24(v.ethConfig >> 186);
         c.edgeBps = uint16(v.v3Config >> 160);
         c.premiumGas = uint24(v.v3Config >> 176);
         c.gasReserve = uint24(v.v3Config >> 200);

@@ -28,6 +28,11 @@ interface IUniswapV3PoolInfo {
     function factory() external view returns (address);
 }
 
+/// @notice The reads of the Uniswap v4 StateView lens.
+interface IStateView {
+    function getLiquidity(bytes32 poolId) external view returns (uint128 liquidity);
+}
+
 /// @notice The pool lookup of the Uniswap v3 factory.
 interface IUniswapV3Factory {
     function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address);
@@ -42,7 +47,8 @@ interface IUniswapV3Factory {
 /// The aggregator vault is deployed for one pair at a time: `PAIR` is `USDC_WETH` (default), `WETH_USDT`,
 /// `USDC_WBTC`, `USDC_CBBTC` or `CUSTOM`. A preset is `pair()`'s table; any of these environment values
 /// replaces its field, and `CUSTOM` starts from nothing: `BASE`, `QUOTE`, `MAKERS` (comma-separated),
-/// `V3_POOL`, `ETH_POOL` (zero when the base token is WETH), `DUST_BASE` and `DUST_QUOTE` (what the first
+/// `V3_POOL`, `V4_FEE` and `V4_TICK_SPACING` (the hookless Uniswap v4 pool of the two tokens that is a
+/// second baseline venue; a tick spacing of zero is none), `ETH_POOL` (zero when the base token is WETH), `DUST_BASE` and `DUST_QUOTE` (what the first
 /// swap of a block sells to each maker, in the token's own units), `REFERENCE_BASE_AMOUNT` and
 /// `REFERENCE_VENUE_GAS`. `AGG_TOLERANCE_BPS` (default 20) and `AGG_QUORUM` (default 3) apply to the
 /// reference of any pair. The swap library is the same bytecode for every pair: see `script/README.md`
@@ -56,6 +62,8 @@ contract Deploy is Script {
     address constant USDT = 0xdAC17F958D2ee523a2206206994597C13D831ec7;
     address constant WBTC = 0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599;
     address constant CBBTC = 0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf;
+    /// @dev The Uniswap v4 StateView lens, which the hookless v4 pool of a pair is checked against.
+    address public constant STATE_VIEW = 0x7fFE42C4a5DEeA5b0feC41C94C136Cf115597227;
     /// @dev The Uniswap v3 factory, which every v3 pool the script names is checked against.
     address public constant UNISWAP_V3_FACTORY = 0x1F98431c8aD98523631AE4a59f267346ea31F984;
     /// @dev Uniswap v3 USDC/WETH 0.05%: the same token order as the new pool, so its sqrt price
@@ -75,6 +83,8 @@ contract Deploy is Script {
     /// @param makers The reference's venues, at the address each answers `quote` and `swap` at.
     /// @param v3Pool The Uniswap v3 pool every swap is priced against and falls back to.
     /// @param ethPool The Uniswap v3 pool that prices one of the two tokens in WETH, zero when the base is WETH.
+    /// @param v4Fee The fee of the hookless Uniswap v4 pool of the two tokens that is the second baseline venue.
+    /// @param v4TickSpacing Its tick spacing, zero for no second venue.
     /// @param dustBase What the first swap of a block sells to each maker when it sells the base token.
     /// @param dustQuote The same for the quote token.
     /// @param baseAmount The base-token amount every maker is asked to price for the reference.
@@ -85,6 +95,8 @@ contract Deploy is Script {
         address[] makers;
         address v3Pool;
         address ethPool;
+        uint24 v4Fee;
+        int24 v4TickSpacing;
         uint256 dustBase;
         uint256 dustQuote;
         uint256 baseAmount;
@@ -109,6 +121,8 @@ contract Deploy is Script {
     error Create2Failed();
     error BlockReferenceMismatch();
     error UnknownPair(string name);
+    /// @notice The hookless Uniswap v4 pool named for the pair has no liquidity in range.
+    error V4PoolEmpty(bytes32 poolId);
     /// @notice A pool of the pair is not the Uniswap v3 factory's pool of its two tokens and fee.
     error NotAFactoryPool(address pool);
     /// @notice The v3 pool is not a pool of the pair's two tokens.
@@ -179,6 +193,10 @@ contract Deploy is Script {
             p.makers[1] = 0x77047Af6CD8f7f84d96A020a2833d24916b75FDE; // Stelaxis
             p.makers[2] = 0x71e790dd841c8A9061487cb3E78C288E75cE0B3d; // Kipseli
             (p.base, p.quote, p.v3Pool, p.ethPool) = (WBTC, USDC, UNISWAP_V3_WBTC_USDC_03, UNISWAP_V3_USDC_WETH_005);
+            // The hookless v4 pool at 0.3%: quotes within 30 bps of the v3 one at $1,000 to $10,000, usually
+            // below it (26 Nov: in-range liquidity 1.9e11), so the v3 pool often keeps the swap and the v4 pool
+            // is there for the blocks where it pays more.
+            (p.v4Fee, p.v4TickSpacing) = (3000, 60);
             p.dustBase = 300;
             p.dustQuote = 0.1e6;
             p.baseAmount = 0.025e8;
@@ -190,6 +208,9 @@ contract Deploy is Script {
             p.makers[1] = 0x71e790dd841c8A9061487cb3E78C288E75cE0B3d; // Kipseli
             p.makers[2] = 0x99Ab7c1C5eab47801F7937075998527a550fbA8a; // Metric
             (p.base, p.quote, p.v3Pool, p.ethPool) = (CBBTC, USDC, UNISWAP_V3_CBBTC_USDC_03, UNISWAP_V3_USDC_WETH_005);
+            // Where the pair's depth is: the hookless v4 pool at 0.3% pays about 5% more than the v3 0.3% pool
+            // for $10,000 and more than twice as much for 1 cbBTC (26 Nov).
+            (p.v4Fee, p.v4TickSpacing) = (3000, 60);
             p.dustBase = 300;
             p.dustQuote = 0.1e6;
             p.baseAmount = 0.025e8;
@@ -203,6 +224,8 @@ contract Deploy is Script {
         p.makers = vm.envOr("MAKERS", ",", p.makers);
         p.v3Pool = vm.envOr("V3_POOL", p.v3Pool);
         p.ethPool = vm.envOr("ETH_POOL", p.ethPool);
+        p.v4Fee = uint24(_envUint("V4_FEE", p.v4Fee));
+        p.v4TickSpacing = int24(int256(_envUint("V4_TICK_SPACING", uint256(int256(p.v4TickSpacing)))));
         p.dustBase = vm.envOr("DUST_BASE", p.dustBase);
         p.dustQuote = vm.envOr("DUST_QUOTE", p.dustQuote);
         p.baseAmount = vm.envOr("REFERENCE_BASE_AMOUNT", p.baseAmount);
@@ -226,6 +249,11 @@ contract Deploy is Script {
             revert PoolNotOfThePair(p.v3Pool);
         }
         if (p.ethPool != address(0)) _checkFactoryPool(p.ethPool);
+        if (p.v4TickSpacing != 0) {
+            (address low, address high) = p.base < p.quote ? (p.base, p.quote) : (p.quote, p.base);
+            bytes32 id = keccak256(abi.encode(low, high, p.v4Fee, p.v4TickSpacing, address(0)));
+            if (IStateView(STATE_VIEW).getLiquidity(id) == 0) revert V4PoolEmpty(id);
+        }
     }
 
     function _checkFactoryPool(address pool) internal view {
@@ -268,7 +296,8 @@ contract Deploy is Script {
     /// and `RECENTER_POOL_BOUND` (default the recentre's drift): the ticks between the pool's price
     /// and the reading beyond which a recentre is due on that alone, and `MAX_RECENTER_MOVE_BPS`
     /// (default 500): the most one recentre may move the range's centre, in basis points of price.
-    /// The Uniswap v3 side: the pool is the pair's (`pair()`), `EDGE_BPS` (default 4) and
+    /// The baseline: the pair's Uniswap v3 pool and, when the pair has one, its hookless Uniswap v4 pool (`pair()`).
+    /// The Uniswap v3 side: `EDGE_BPS` (default 4) and
     /// `PREMIUM_GAS` (default 1,300,000) set the swap size from which the fresh path is tried at a
     /// gas price, and `SWAP_GAS_RESERVE` is the gas that must be left when it is: by default the
     /// block reference's read floor plus 2,050,000, which is 765,000 over what a fill with the
@@ -355,7 +384,9 @@ contract Deploy is Script {
             edgeBps: vm.envOr("EDGE_BPS", uint256(4)),
             premiumGas: vm.envOr("PREMIUM_GAS", uint256(1_300_000)),
             swapGasReserve: _envUint("SWAP_GAS_RESERVE", minReadGas + 2_050_000),
-            ethPool: p.ethPool
+            ethPool: p.ethPool,
+            v4Fee: p.v4Fee,
+            v4TickSpacing: p.v4TickSpacing
         });
     }
 

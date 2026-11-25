@@ -76,7 +76,7 @@ abstract contract AggregatorVault21Base is TitanFixture {
     IPoolManager constant MANAGER = IPoolManager(0x000000000004444c5dc75cB358380D2e3dE08A90);
     IV4Quoter constant QUOTER = IV4Quoter(0x52F0E24D1c21C8A0cB1e5a5dD6198556BD9E1203);
     bytes32 constant TRANSFER = keccak256("Transfer(address,address,uint256)");
-    bytes32 constant PATH_FILLED = keccak256("PathFilled(bytes32,address,bool,uint256)");
+    bytes32 constant PATH_FILLED = keccak256("PathFilled(bytes32,address,uint8,uint256,uint256)");
 
     Fixture fixture;
     DeployWithReserve script;
@@ -97,7 +97,9 @@ abstract contract AggregatorVault21Base is TitanFixture {
         uint256 out;
         bool filled;
         bool fresh;
+        uint8 venue;
         uint256 quote;
+        uint256 v4Quote;
         uint256 makerTransfers;
     }
 
@@ -206,7 +208,10 @@ abstract contract AggregatorVault21Base is TitanFixture {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(vault) && logs[i].topics[0] == PATH_FILLED) {
                 r.filled = true;
-                (r.fresh, r.quote) = abi.decode(logs[i].data, (bool, uint256));
+                uint8 venue;
+                (venue, r.quote, r.v4Quote) = abi.decode(logs[i].data, (uint8, uint256, uint256));
+                r.fresh = venue == 0;
+                r.venue = venue;
             }
             if (logs[i].emitter == tokenIn && logs[i].topics[0] == TRANSFER && logs[i].topics.length == 3) {
                 address to = address(uint160(uint256(logs[i].topics[2])));
@@ -236,7 +241,10 @@ abstract contract AggregatorVault21Base is TitanFixture {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(vault) && logs[i].topics[0] == PATH_FILLED) {
                 r.filled = true;
-                (r.fresh, r.quote) = abi.decode(logs[i].data, (bool, uint256));
+                uint8 venue;
+                (venue, r.quote, r.v4Quote) = abi.decode(logs[i].data, (uint8, uint256, uint256));
+                r.fresh = venue == 0;
+                r.venue = venue;
             }
         }
     }

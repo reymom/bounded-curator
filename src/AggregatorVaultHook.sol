@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {BeforeSwapDelta, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -24,15 +26,21 @@ import {RecenterLib} from "./libraries/RecenterLib.sol";
 /// or by a recentre, is replaced by the swap's. The wake runs inside the block reference's lock.
 /// The pool's liquidity is never a fallback for a missing price.
 ///
-/// Vault 2.1 (this contract) prices every exact-input swap against one Uniswap v3 pool of the
-/// vault's pair, chosen at deployment, first, for the whole input. It works for any pair the makers
-/// quote, in either token order and at any fee tier of that pool. It then tries the fresh path, the
+/// Vault 2.1 (this contract) prices every exact-input swap against the better of two Uniswap pools
+/// of the vault's pair, chosen at deployment: one Uniswap v3 pool and, optionally, one hookless
+/// Uniswap v4 pool of the same two currencies (a v4 pool of native ETH is out of scope). Each is
+/// quoted first, for the whole input; the larger output is the baseline, and the venue that gave it
+/// is where a swap that is not filled by the fresh path goes. It works for any pair the makers
+/// quote, in either token order and at any fee tier of the pools. It then tries the fresh path, the
 /// one above, in a call it makes to itself, and keeps it only when the swapper ends with more than
-/// Uniswap v3 pays; when the fresh path cannot form a reading, no maker fills what it must, or the
-/// total is not better, the call is undone, dust sales included, and the whole input is swapped on Uniswap v3, with the
-/// pool's own position left alone. Nothing reverts for a missing reading, so a simulation (an
-/// `eth_call`, an `eth_estimateGas`, the V4 Quoter) quotes what Uniswap v3 pays unless the makers'
-/// quotes are fresh in the simulated block. The fresh path is tried only when the swap is large
+/// the better of the two pays; when the fresh path cannot form a reading, no maker fills what it must,
+/// or the total is not better, the call is undone, dust sales included, and the whole input is swapped
+/// on the venue that paid more (Uniswap v3 on a tie), with the pool's own position left alone. A
+/// venue that cannot take the whole input within the swapper's price limit, or whose quote needs more
+/// than `AggregatorLib.V4_QUOTE_GAS` (the v4 pool), is no venue; with a v4 venue the swap reverts
+/// `NoBaselineVenue` when neither can. Nothing reverts for a missing reading, so a simulation (an
+/// `eth_call`, an `eth_estimateGas`, the V4 Quoter) quotes what the better Uniswap pool pays unless the
+/// makers' quotes are fresh in the simulated block. The fresh path is tried only when the swap is large
 /// enough to pay for its gas at the transaction's gas price, and only with `swapGasReserve` gas
 /// left, so a gas limit estimated on stale makers also suffices when they are fresh. Vault 2,
 /// deployed on mainnet, reverted `NoFreshPrice` instead of falling back.
@@ -75,6 +83,7 @@ interface IUniswapV3PoolTokens {
 
 contract AggregatorVaultHook is RecenteringVaultHook {
     using SafeERC20 for IERC20;
+    using PoolIdLibrary for PoolKey;
 
     /// @notice What the swap path is deployed with. Nobody can change it.
     /// @param lpShareBps The depositors' share of what the makers pay in a swap, in basis points:
@@ -102,6 +111,14 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// @param swapGasReserve When the fresh path is to be tried, the gas that must be left: at
     /// least what the block reference's read needs (`minReadGas`) and the rest of the path. Below it
     /// the swap reverts, so a gas estimate is enough for the fresh path.
+    /// @param v4Fee The fee of the second baseline venue, a hookless Uniswap v4 pool of exactly the
+    /// vault's two currencies (`hooks` is the zero address), when `v4TickSpacing` is not zero. At most
+    /// 1,000,000, and not the dynamic-fee flag. The vault's currencies are ERC-20s, so a v4 pool of native
+    /// ETH is out of scope.
+    /// @param v4TickSpacing That pool's tick spacing, 1 to 32,767, or zero for no second venue: the
+    /// vault is then priced against and falls back to the Uniswap v3 pool alone, as before. The pool
+    /// must be initialised. The baseline of a swap is then the larger of the two venues' outputs for
+    /// its whole input.
     struct Aggregation {
         uint256 lpShareBps;
         uint256 legGas;
@@ -114,6 +131,8 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         uint256 premiumGas;
         uint256 swapGasReserve;
         address ethPool;
+        uint24 v4Fee;
+        int24 v4TickSpacing;
     }
 
     /// @dev The most `lpShareBps` can be.
@@ -135,6 +154,12 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// @param tokenIsCurrency0 Whether the currency it prices is currency0.
     /// @param tokenIsPoolToken0 Whether that currency is the pool's token0.
     event EthPoolSet(address indexed ethPool, bool tokenIsCurrency0, bool tokenIsPoolToken0);
+
+    /// @notice The hookless Uniswap v4 pool the swap is also priced against and falls back to. Emitted
+    /// by the constructor only, when there is one, because the hook has no room for a getter: read it
+    /// here, or from the constructor's arguments.
+    /// @param poolId The pool's id: the vault's two currencies, `fee`, `tickSpacing` and no hook.
+    event V4BaselineSet(PoolId indexed poolId, uint24 fee, int24 tickSpacing);
 
     error InvalidAggregation();
 
@@ -164,9 +189,19 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         _aggregation =
             AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound, a.maxRecenterMoveBps);
         _v3Config = AggregatorLib.packV3(a.v3Pool, a.edgeBps, a.premiumGas, a.swapGasReserve);
-        _ethConfig = _packEthPool(a.ethPool, p.currency0, p.currency1);
+        // The ETH pool's word, and above its two flags the hookless v4 venue's tick spacing and fee.
+        uint256 ethPoolWord = _packEthPool(a.ethPool, p.currency0, p.currency1);
+        _ethConfig =
+            ethPoolWord | AggregatorLib.packV4(p.poolManager, p.currency0, p.currency1, a.v4Fee, a.v4TickSpacing);
         if (a.ethPool != address(0)) {
-            emit EthPoolSet(a.ethPool, _ethConfig >> 160 & 1 == 1, _ethConfig >> 161 & 1 == 1);
+            emit EthPoolSet(a.ethPool, ethPoolWord >> 160 & 1 == 1, ethPoolWord >> 161 & 1 == 1);
+        }
+        if (a.v4TickSpacing != 0) {
+            emit V4BaselineSet(
+                PoolKey(p.currency0, p.currency1, a.v4Fee, a.v4TickSpacing, IHooks(address(0))).toId(),
+                a.v4Fee,
+                a.v4TickSpacing
+            );
         }
     }
 

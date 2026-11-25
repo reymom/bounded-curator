@@ -21,7 +21,9 @@ import {AggregatorSetup} from "./utils/AggregatorSetup.sol";
 contract AggregatorV3PathTest is AggregatorSetup {
     using StateLibrary for IPoolManager;
 
-    event PathFilled(PoolId indexed poolId, address indexed sender, bool fresh, uint256 v3Quote);
+    event PathFilled(
+        PoolId indexed poolId, address indexed sender, AggregatorLib.Venue venue, uint256 v3Quote, uint256 v4Quote
+    );
 
     uint256 constant GWEI = 1e9;
 
@@ -78,7 +80,7 @@ contract AggregatorV3PathTest is AggregatorSetup {
         _readFirst();
         uint256 q = _v3Out(true, 1_800e6);
         vm.expectEmit(address(vault));
-        emit PathFilled(poolKey.toId(), address(swapRouter), true, q);
+        emit PathFilled(poolKey.toId(), address(swapRouter), AggregatorLib.Venue.Makers, q, 0);
         _swap(true, 1_800e6);
     }
 
@@ -89,7 +91,7 @@ contract AggregatorV3PathTest is AggregatorSetup {
         // The makers' bid is below the mock's mid.
         _readFirst();
         vm.expectEmit(address(vault));
-        emit PathFilled(poolKey.toId(), address(swapRouter), false, q);
+        emit PathFilled(poolKey.toId(), address(swapRouter), AggregatorLib.Venue.V3, q, 0);
         BalanceDelta delta = _swap(false, 1 ether);
         assertEq(_received(delta, false), q);
     }

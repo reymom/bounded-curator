@@ -73,6 +73,7 @@ abstract contract AggregatorSetup is VaultSetup {
 
     function _deployAggregator() internal {
         delete makers;
+        hooklessReady = false;
         deployFreshManagerAndRouters();
         (currency0, currency1) = deployMintAndApprove2Currencies();
         token0 = IERC20(Currency.unwrap(currency0));
@@ -114,8 +115,18 @@ abstract contract AggregatorSetup is VaultSetup {
 
         // A maker leg is paid from the PoolManager's balance before the swapper pays in. On mainnet
         // the PoolManager holds every pool's tokens; here a hookless pool gives it that depth.
+        if (!hooklessReady) _initHookless(vault.referenceSqrtPriceX96(MID));
+    }
+
+    /// @dev Whether the hookless pool exists already: a vault with a v4 venue needs it before it is deployed.
+    bool internal hooklessReady;
+
+    /// @dev The hookless pool of the vault's currencies, fee and tick spacing, at `sqrtPriceX96`, with
+    /// full-range liquidity.
+    function _initHookless(uint160 sqrtPriceX96) internal {
+        hooklessReady = true;
         hooklessKey = PoolKey(currency0, currency1, FEE, SPACING, IHooks(address(0)));
-        manager.initialize(hooklessKey, vault.referenceSqrtPriceX96(MID));
+        manager.initialize(hooklessKey, sqrtPriceX96);
         modifyLiquidityRouter.modifyLiquidity(
             hooklessKey,
             ModifyLiquidityParams(TickMath.minUsableTick(SPACING), TickMath.maxUsableTick(SPACING), 1e20, bytes32(0)),
@@ -160,7 +171,9 @@ abstract contract AggregatorSetup is VaultSetup {
             edgeBps: EDGE_BPS,
             premiumGas: PREMIUM_GAS,
             swapGasReserve: SWAP_GAS_RESERVE,
-            ethPool: address(0)
+            ethPool: address(0),
+            v4Fee: 0,
+            v4TickSpacing: 0
         });
     }
 
