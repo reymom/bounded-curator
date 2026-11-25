@@ -44,7 +44,10 @@ contract ScorecardForkTest is TitanFixture {
     uint24 constant FEE_V3_100 = 100;
     uint24 constant FEE_V3_500 = 500;
     IPoolManager constant MANAGER = IPoolManager(0x000000000004444c5dc75cB358380D2e3dE08A90);
+    /// @dev The vault 2.1 at HOOK was deployed with this signature (a bool, then the v3 quote).
     bytes32 constant PATH_FILLED = keccak256("PathFilled(bytes32,address,bool,uint256)");
+    /// @dev The signature of the current source (venue, v3 quote, v4 quote).
+    bytes32 constant PATH_FILLED_V2 = keccak256("PathFilled(bytes32,address,uint8,uint256,uint256)");
 
     // Universal Router commands and constants.
     uint8 constant V3_SWAP_EXACT_IN = 0x00;
@@ -204,6 +207,11 @@ contract ScorecardForkTest is TitanFixture {
             if (logs[i].emitter == HOOK && logs[i].topics[0] == PATH_FILLED) {
                 r.filled = true;
                 (r.fresh, r.v3Quote) = abi.decode(logs[i].data, (bool, uint256));
+            } else if (logs[i].emitter == HOOK && logs[i].topics[0] == PATH_FILLED_V2) {
+                r.filled = true;
+                uint8 venue;
+                (venue, r.v3Quote,) = abi.decode(logs[i].data, (uint8, uint256, uint256));
+                r.fresh = venue == 0;
             }
         }
     }

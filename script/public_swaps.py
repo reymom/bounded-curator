@@ -219,13 +219,15 @@ def send_one(d, args, zero_for_one, amount_in, names, venues):
     return analyze(rec, receipt, zero_for_one, amount_in, price, names, venues)
 
 
-_PATH = []
+_PATH = {}
 
 
-def path_topic():
+def path_topics():
+    """topic hash -> layout, for the current PathFilled and the one the first vault 2.1 emitted (a bool, then the v3 quote)."""
     if not _PATH:
-        _PATH.append(ar.sh(["cast", "keccak", "PathFilled(bytes32,address,uint8,uint256,uint256)"]))
-    return _PATH[0]
+        _PATH[ar.sh(["cast", "keccak", "PathFilled(bytes32,address,uint8,uint256,uint256)"])] = "new"
+        _PATH[ar.sh(["cast", "keccak", "PathFilled(bytes32,address,bool,uint256)"])] = "old"
+    return _PATH
 
 
 def analyze(rec, receipt, zero_for_one, amount_in, price, names, venues):
@@ -249,8 +251,9 @@ def analyze(rec, receipt, zero_for_one, amount_in, price, names, venues):
         rec["vs_v3_bps"] = round((got - fair) / fair * 1e4, 1)
     hook = ar.load()["AggregatorVaultHook"].lower()
     for lg in receipt["logs"]:  # vault 2.1: which path filled, and the v3 quote it was held to
-        if lg["address"].lower() == hook and lg["topics"][0] == path_topic():
-            rec["path"] = ["makers", "v3", "v4"][int(lg["data"][2:66], 16)]
+        if lg["address"].lower() == hook and lg["topics"][0] in path_topics():
+            first = int(lg["data"][2:66], 16)
+            rec["path"] = ["makers", "v3", "v4"][first] if path_topics()[lg["topics"][0]] == "new" else ("makers" if first else "v3")
             rec["v3_quote"] = int(lg["data"][66:130], 16)
             if rec["v3_quote"] and got:
                 rec["vs_v3_quote_bps"] = round((got - rec["v3_quote"]) / rec["v3_quote"] * 1e4, 2)
