@@ -101,7 +101,7 @@ Ethereum mainnet.
 
 | What | Address |
 |---|---|
-| Vault 2.1 hook, `AggregatorVaultHook` (pool `0x843064e1…4ff407`, USDC/WETH, fee 500) | [`0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888`](https://etherscan.io/address/0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888) |
+| Vault 2.1 hook, `AggregatorVaultHook` (pool `0x843064e1…4ff407`, USDC/WETH, fee 500; built from commit 5e9f939, before the v4 baseline and the any-pair version, with the demo gate `EDGE_BPS` 10000) | [`0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888`](https://etherscan.io/address/0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888) |
 | Vault 2.1 `AggregatorLib` | [`0x8d8109d44b35ca8b483fd52ad424f80bec9a0458`](https://etherscan.io/address/0x8d8109d44b35ca8b483fd52ad424f80bec9a0458) |
 | Vault 2 hook, `AggregatorVaultHook` | [`0xE5cdD7431Cf1395AE287c2BE1876b76d14322888`](https://etherscan.io/address/0xE5cdD7431Cf1395AE287c2BE1876b76d14322888) |
 | `PropAmmReference` (five makers, quorum 3), shared by vaults 2 and 2.1 | [`0xF7372E7D53711f837579a5a917a7E7cB33bF3195`](https://etherscan.io/address/0xF7372E7D53711f837579a5a917a7E7cB33bF3195) |
