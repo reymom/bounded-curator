@@ -26,10 +26,9 @@ export const config = {
 export type Address = `0x${string}`
 
 // The swap page. The pool is USDC/WETH, fee 500, tick spacing 10, with the vault as its hook.
-// Vault 2.1 is not deployed yet: until it is, the page points at the live vault 2 hook. `?hook=0x...`
-// in the page URL overrides either, so one build can point at 2.1 later.
+// The page points at the vault 2.1 hook; `?hook=0x...` in the page URL overrides it (for example with the
+// vault 2 hook below).
 export const VAULT_2_HOOK: Address = '0xE5cdD7431Cf1395AE287c2BE1876b76d14322888'
-// Placeholder: set to the 2.1 vault's address once it is deployed (all zeros means not deployed).
 export const VAULT_2_1_HOOK: Address = '0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888'
 
 export const swapConfig = {

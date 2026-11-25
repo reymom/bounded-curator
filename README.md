@@ -1,266 +1,141 @@
 # Bounded Curator
 
-A Uniswap v4 hook for curated liquidity whose bounds are checked against the price proprietary AMMs
-quote in the block being built. UHI11 Hookathon, project HK-UHI11-1277.
+Bounded Curator is a Uniswap v4 pool whose hook is also its vault, built so that swaps on the pool reach the propAMM makers of Ethereum. A maker's price exists on-chain only when a block builder places the maker's quote update in front of a transaction that trades with that maker, and the hook's own dust sale in `beforeSwap` is that trade. So an ordinary Universal Router swap, with standard calldata and the gas estimate of the wallet, gets the makers' fresh price in blocks built by Titan, Quasar and BuilderNet, and Uniswap's own price everywhere else. Uniswap's aggregator hooks cover many venues but not propAMMs, for exactly this reason: a hook that only reads a maker in a block where nobody has traded with it finds a refusal. UHI11 Hookathon, project HK-UHI11-1277.
 
-## What is here
+## How a swap works in vault 2.1
 
-- `src/CuratedVaultHook.sol`: the hook, which is also the vault of its one pool. Deposits of both
-  tokens mint shares of a single concentrated position that only the hook can own; withdrawals burn
-  shares for the pro rata position and idle balances, in kind. A curator signs EIP-712 intents and
-  anyone can submit one through `rebalance` or `tryRebalance`. An intent names the new range, how it
-  is held to the price reference, an optional swap of part of the inventory, a deadline and a nonce.
-  `tryRebalance` records a refusal as an event (once per intent and block) instead of reverting,
-  when the refusal says something about the block: no reference, a range or a pool price off it,
-  a swap nobody quoted or filled. An intent that is expired, names an invalid range, swaps more
-  than the vault has, or comes after the block's rebalances are used up reverts on both paths.
-  - Idle balances: the vault keeps its own account of the tokens it holds outside the position
-    (what deposits paid towards them, collected fees, what a rebalance left over or swapped for)
-    and prices and pays shares from that account, not from its token balances. Tokens sent to the
-    vault are in its balance and in nobody's shares; nothing takes them in, because a function
-    that did would let anyone set the price of a share. A vault whose only shares are the 1,000
-    locked ones starts over on the next deposit.
-  - Permissions: `beforeInitialize` (one pool, initialised by the hook) and `beforeAddLiquidity` (the
-    hook is the only liquidity provider). No swap callbacks, no remove-liquidity callback, no
-    return deltas.
-  - The reference is read only inside a rebalance. Swaps and withdrawals never depend on it.
-  - No reference in the block means the rebalance is refused and the position stays where it is.
-  - The range: its centre within a bound of the reference mid (`Centre`), or the reference inside it
-    with a margin at both ends (`Inside`).
-  - The pool's own price: no rebalance executes while it is further from the reference than the
-    deployment allows, whatever range the intent asks for. A range around a pushed price is traded
-    against where it stands; a range clear of it is one-sided and is bought through on the way
-    back. Whoever submits the intent can trade the pool to the reference first. The price is read
-    after the reference has called its venues and again after a swap's venue was called, and held
-    to the same bound each time: a venue that trades the pool within the bound changes nothing,
-    one that pushes it out gets the intent refused (`PoolOffReference`, `PoolPriceMoved`).
-  - That bound (`poolDeviationCeilingBps`) cannot be deployed above the pool's fee, nor above
-    `insideMarginBps`. A price pushed further than the fee from the reference can be traded back
-    at a profit through liquidity a rebalance places at the pushed price, and the more the
-    rebalance concentrates the more it pays: on the test vault (5 bps fee, range narrowed twelve
-    times) a push of 10 bps paid, and 5 bps or less always lost. With a 5 bps pool the bound is at
-    most 5 bps, so an intent often needs the pool traded to the reference in the same transaction:
-    `RebalanceHelper` below does that.
-  - The inventory swap: after removing liquidity the hook sells the signed amount to the venue
-    behind the reference that quotes that exact size best, by calling the venue directly. If that
-    venue reverts, delivers short or leaves the pool's price out of bounds, its fill is undone
-    and the next best is tried, up to three. Each must deliver its own quote less the shortfall
-    the curator signed, measured on the vault's own balances, and no floor may sit further below
-    the reference mid than the deployment allows. The pool's price is never the benchmark and the
-    vault never swaps against its own pool. When no venue fills, the whole rebalance is undone.
-  - Fixed at deployment, above any signature: minimum range width, rebalances per block, the least
-    time between two rebalances, the distance bounds for the range and for the pool's price, the
-    largest shortfall a curator may sign for, the largest distance of a swap's floor below the
-    reference mid, how many venues must quote a swap's size, and the reference itself with its
-    venues and parameters.
-  - Not fixed: the curator. The owner of the vault names a new one (`proposeCurator`) and it
-    takes over (`appointCurator`, callable by anyone) once the deployment's `curatorDelay` has
-    passed, two days in the tests and the script. Until then the old curator signs and depositors
-    can withdraw. A curator, whoever names it, signs within the bounds above and cannot widen them.
-- `src/libraries/RebalanceLib.sol`: the checks of an intent, the floor arithmetic, and the venue
-  swaps with their balance and pool-price checks.
-- `src/libraries/PositionLib.sol`: what the vault does inside the PoolManager's lock (deposit,
-  withdrawal, the removal and the re-adding of a rebalance, fee collection), the account of the
-  idle balances, and the position arithmetic (the principal of a position by the pool's own
-  `SqrtPriceMath`, the liquidity two balances buy without reverting for any range or price).
-  Both are external libraries the hook calls by delegatecall, which keeps the hook under the
-  contract size limit.
-- `src/libraries/ReferencePrice.sol`: the reference mid (quote per base, raw units, 1e18 scale) as a
-  pool `sqrtPriceX96` in either token order, and the distance between two pool prices in basis points.
-- `src/PropAmmReference.sol`: the price reference. It asks each configured venue for a two-sided quote
-  through the `quote(tokenIn, tokenOut, amountIn)` entrypoint the venues of LambdaClass's PropAMMRouter
-  share, takes the median of the venues' mids, discards venues further than `maxDeviationBps` from it,
-  and repeats that around the median of those left until none is discarded. It requires `minVenues`
-  survivors, and returns their median, the best bid, the best ask and the number of venues used.
-  `bestQuote` and `tryReadWithQuote` add the three best quotes for an exact size among the
-  surviving venues. Venue calls are gas-capped and a venue that reverts or answers nonsense is dropped.
-  The venues, the quorum, the tolerance and the gas cap are constructor arguments. The contract has
-  no owner and no function that changes them: another venue set is another reference, and a vault
-  for it is another vault.
-- `src/periphery/RebalanceHelper.sol`: for whoever submits an intent while the pool rests a few
-  basis points off the reference, where arbitrage no longer pays and the vault does not yet
-  rebalance. In one transaction it reads the reference, swaps on the pool through the PoolManager
-  with a price limit derived from it (the reference itself, or a chosen number of basis points
-  from it on the pool's side) and an input capped by the caller, then calls `rebalance`. The
-  caller pays for the trade and keeps what it buys. The helper has no role in the vault: the vault
-  reads the reference and the pool again and applies every check, and a refusal reverts the trade
-  with it. The price limit lies between the pool's price and the reference, so the helper cannot
-  trade the pool away from the reference.
-- `script/demo/`: the vault in three scenes on forks of mainnet, printed as text (see "Demo" below).
-- `script/Deploy.s.sol`: deploys reference, hook and pool on a local fork (see `script/README.md`).
-- `script/scan_mined_state.py`: which venues quote on mined blocks and whether the reference forms,
-  by plain `eth_call`; results of two scans in `script/scans/`.
-- `script/fetch_fixture.py`: captures the state the venues quote on. Their prices only exist in the
-  block being built; Titan's builder serves them as state overrides (`titan_getPammVenues`). The script
-  merges them and writes a fixture for the fork tests.
-- `test/fixtures/titan_26431093.json`: one captured fixture (target block 26,431,093).
+Vault 2.1 takes exact-input swaps (exact output reverts). In `beforeSwap` it first quotes the whole input on Uniswap v3's USDC/WETH 0.05% pool and, for the pairs that have one, on a hookless v4 pool, and the better of the two is the baseline. An economic gate follows: the maker path is tried only if the swap is large enough to cover the attempt at the gas price of this transaction, `notional * EDGE_BPS / 10,000 >= PREMIUM_GAS * tx.gasprice`, with `EDGE_BPS` 4 and `PREMIUM_GAS` 1,300,000 in production. When the gate says yes, the hook also requires a gas reserve. The maker path then runs in a call the hook makes to itself, which sells dust to each maker of the price reference, reads the reference of the block and fills with the best maker, and reverts unless the total output beats the baseline quote. The revert undoes the dust sales and every leg, and the whole input goes to the baseline venue, which is also what happens when the gate says no or when the builder did not place the updates. The vault's own liquidity, a position that recenters on the reference, trades only against a reading formed in the same block, and its depositors receive `s` = 1 bp of what the makers pay.
 
-Tests:
+```
+Universal Router swap (exact input)
+  beforeSwap
+    quote the whole input on v3 0.05% and on a hookless v4 pool  ->  baseline
+    gate: notional * 4 bp >= 1.3M gas * tx.gasprice ?   no  ->  baseline venue
+    self-call, undone unless the total output beats the baseline:
+        dust sale to each maker   (the builder places their updates in front)
+        read the block's reference (five makers, quorum of three)
+        the vault's curve fills where its price is better, the best maker fills the rest, less 1 bp
+    undone  ->  whole input on the baseline venue
+```
 
-- `test/CuratedVaultHook.t.sol`: the hook on a local PoolManager with a mock reference: deposits and
-  withdrawals (tokens sent to the vault before the first deposit, or onto a supply of dust, or
-  through the pool as fees; a deposit whose liquidity does not fit a signed 128-bit number), the
-  bound, signatures (replay, deadline, wrong signer, chain and contract binding, ERC-1271), the
-  delayed replacement of the curator, the caps, ranges hundreds of thousands of ticks wide, a
-  missing reference, a pushed pool price (every range is refused, the push-widen-return trade
-  loses, a push inside the bound around a narrowing loses, a price at the edge of the new
-  range), reentrancy.
-- `test/CuratedVaultHook.swap.t.sol`: the inventory swap with a mock venue: the floor arithmetic, a
-  fill at the quote, under-delivery, a lying return value, the ceiling on the curator's tolerance,
-  a venue or a reference that moves the pool's price during a quote or a fill (within the bound:
-  executed; beyond it: refused), the `Inside` bound mode, the refusal record.
-- `test/CuratedVaultHook.reference.t.sol`: the hook over a real `PropAmmReference` and mock venues:
-  the vault's owner with a curator of their own cannot move the reference; a venue the reference
-  drops and that trades the pool on every call does not stop a rebalance; a best quoter that
-  never fills, or fills short, is passed over for the next; no venue filling is a refusal; a
-  fallback quoting far below the reference is not tried.
-- `test/CuratedVaultHook.fuzz.t.sol` and `test/CuratedVaultHook.invariant.t.sol`: share accounting
-  under random deposits, donations, swaps, rebalances and withdrawals; a deposit of any size up to
-  2^256 reverts or pays for its shares; the position arithmetic over every range, price and
-  amount; every depositor can always exit; the idle account equals the vault's balance less
-  exactly what was sent to it; no rebalance lowers the vault's value at the reference mid by more
-  than the deployment's ceiling on what it swapped.
-- `test/CuratedVaultHook.fork.t.sol`: the hook on a mainnet fork (the deployed PoolManager, a new
-  USDC/WETH pool) with the reference reading five venues: an intent on the reference executes, one
-  40 bps off is refused, a pushed pool price refuses every intent until it is traded back, and
-  without the venues' state the rebalance is refused while swaps and withdrawals work. With a
-  swap: it fills at the best venue at the quote, the curator's tolerance is clamped by the
-  ceiling, and a venue that quotes best and under-delivers is passed over for a real one.
-- `test/RebalanceHelper.t.sol`: the helper on a local PoolManager: a pool 8 bps off either side (a
-  plain rebalance is refused, the helper's executes), a trade that stops inside the bound, the
-  caller's caps, and the vault's checks through it: an intent around a pushed price, a target that
-  leaves the pool pushed, a cap too small, a moved or missing reference, signature, deadline,
-  nonce and rate limit all refuse as they do without it, and the trade is undone. Fuzzed: the
-  price limit is never further from the reference than asked, and a call either reverts with the
-  vault's refusal and changes nothing or leaves the pool within the vault's bound and no further
-  from the reference than it was.
-- `test/RebalanceHelper.fork.t.sol`: the same on the mainnet fork, where the helper and the vault
-  both read the five venues in one transaction: the pool 8 bps off, with and without an inventory
-  swap; a pushed pool; a block without quotes.
-- `test/Deploy.fork.t.sol`: the deployment script on the fork.
-- `test/MinedState.fork.t.sol`: the reference and the hook on mined mainnet state, nothing
-  overridden (see "Mined state" below): two blocks where the reference forms and a swapping
-  rebalance executes against a real venue, one where it does not, the place of two router swaps
-  inside their blocks, and two blocks either side of 29 October 2026, 20:24 UTC.
-- `test/ReferencePrice.t.sol`: the price conversion, known values and fuzz.
-- `test/PropAmmReference.t.sol`: the reference with mock venues (outliers, half the venues quoting
-  together, quorum, reverting and misbehaving venues, nothing to reconfigure).
-- `test/PropAmmReference.fork.t.sol`: the reference against the nine router venues on a mainnet fork,
-  with the fixture's overrides applied and without them.
+## Measured on mainnet
 
-## Mined state
+The first tests used vault 2, the same hook without the baseline: it fills from the makers or reverts with `NoFreshPrice`. They were public-mempool swaps of about $1 through the Universal Router. The first seven were sent with a gas limit of 3M, which was my mistake: the block reference needs 3,755,555 gas left to read, so with that limit a swap reverts even when the makers are fresh, and a builder has no reason to place updates for it. At a limit of 6M, 12 swaps were included and 10 filled, each with the El Zorro, Kipseli and Tempest updates directly before it: Titan 2 of 2, Quasar 6 of 6, BuilderNet 2 of 2 and Eureka 0 of 2 (reverted, about 650k gas each). Against v3's mid at the moment of sending, the ten fills have a median of -2.45 bps, in a range of -21.4 to +5.0, and v3 itself charges 5 bps of fee. All of these were public mempool.
 
-The Titan fixture is the state a builder was preparing for the next block. `test/MinedState.fork.t.sol`
-and `script/scan_mined_state.py` use mined blocks instead: a fork (or an `eth_call`) at block N reads
-the state after all of N's transactions with N's own number and timestamp, which is what a
-transaction at the bottom of block N would have read. One test replays a block up to the
-transaction of LambdaClass's router instead, and reads at that position.
-
-What was measured (`script/scans/`, nine venues, tolerance 50 bps, quorum 3):
-
-| Sample | Blocks | Some venue quotes | Two or more | Reference forms |
+| Swap | Block | Builder | Result | Output against v3's mid at sending |
 |---|---|---|---|---|
-| 4-5 Nov 2026, 60 blocks sampled uniformly | 60 | 30 | 15 | 5 |
-| 29 Oct 2026 19:00-20:24 UTC, every 8th block | 53 | 25 | 10 | 2 |
-| 29 Oct 2026 20:24-22:00 UTC, every 8th block | 60 | 2 | 2 | 0 |
+| [`0x9028a561…7b3af2`](https://etherscan.io/tx/0x9028a561879a0925cd0aab19f06e0307ac09189b8bef1fc181e4080c237b3af2) | [26,484,691](https://etherscan.io/block/26484691) | Titan | filled | -21.4 bps |
+| [`0x41046401…a300c1`](https://etherscan.io/tx/0x410464017689ffd92850346d2836eea1a005c79ef6540b4bd099ea433ba300c1) | [26,484,692](https://etherscan.io/block/26484692) | Quasar | filled | -2.5 bps |
+| [`0x2a4d977e…8dadd4`](https://etherscan.io/tx/0x2a4d977e3176b631bfe0aef23c7139b8752a29e4689488cbd2723d130e8dadd4) | [26,484,694](https://etherscan.io/block/26484694) | Eureka | reverted, 663,565 gas | none |
+| [`0x8a428099…33920f`](https://etherscan.io/tx/0x8a428099214facf09915256d1b82ce90a24b06a73ff36e07d1ccc881a733920f) | [26,484,695](https://etherscan.io/block/26484695) | BuilderNet | filled | +2.3 bps |
+| [`0x1a708512…b80a3e`](https://etherscan.io/tx/0x1a7085123755c020f7050d5d47570e06498a7ebb7b03dacdd0cf08710bb80a3e) | [26,484,696](https://etherscan.io/block/26484696) | Quasar | filled | -6.3 bps |
+| [`0xf99e905c…a27e45`](https://etherscan.io/tx/0xf99e905c74963eadc4ea0de1711d6a29694c4b0c67d283111f95162a3aa27e45) | [26,484,697](https://etherscan.io/block/26484697) | Quasar | filled | -2.4 bps |
+| [`0xa11504ba…b1d135`](https://etherscan.io/tx/0xa11504ba2b7f5c333b78942c6febb14ab0fee23c4ccad9ed6f284e1fefb1d135) | [26,484,698](https://etherscan.io/block/26484698) | Quasar | filled | -9.7 bps |
+| [`0xd2a346a5…1ea089`](https://etherscan.io/tx/0xd2a346a5af71c8a8c1fc9aef5b9e687530eed8c199951bda30b17fbebb1ea089) | [26,484,699](https://etherscan.io/block/26484699) | Quasar | filled | +5.0 bps |
+| [`0xe574c20b…051272`](https://etherscan.io/tx/0xe574c20b7c3ad68328664c50d3e97cecf50aae2003f78dd9b4e6c91970051272) | [26,484,700](https://etherscan.io/block/26484700) | Eureka | reverted, 648,122 gas | none |
+| [`0x474cd161…4f1dd2`](https://etherscan.io/tx/0x474cd16164c6580705648dcecb14cb2c7b188982403d867bca66b080f04f1dd2) | [26,484,702](https://etherscan.io/block/26484702) | BuilderNet | filled | +2.2 bps |
+| [`0x3cbb16cc…465f8f`](https://etherscan.io/tx/0x3cbb16cc26269f516958af59bc4971cb30c68e8fed12a0338d515c3def465f8f) | [26,488,041](https://etherscan.io/block/26488041) | Titan | filled | -4.8 bps |
+| [`0xfbdcd444…431088`](https://etherscan.io/tx/0xfbdcd4443ec7e1176df43e25c8cd334da1fdf72f1f74f471fb9ff8f2f5431088) | [26,488,042](https://etherscan.io/block/26488042) | Quasar | filled | +0.4 bps |
 
-- At the bottom of a mined block the reference forms rarely: in 5 of 60 ordinary blocks. Most
-  venues' updates are not in a given block, or no longer stand at its end.
-- At the place of a router swap inside a block (three replayed, all with three venues updated
-  above the swap): three venues quote in block 26,345,301, two in 26,345,457, one in 26,348,672.
-- Where it forms, everything works on real state: the venues quote to a contract they have never
-  seen, and the hook rebalances and swaps against them (at the end of blocks 26,348,262 and
-  26,300,679, and at the router's place in 26,345,301).
-- After 20:24 UTC on 29 October no venue quotes in any sampled block from 20:34 on. The venues fail
-  with the same stale-update errors as in an ordinary block without updates, so one block alone does
-  not show makers leaving; the count over the hour does.
-- Not measured here: which updates a builder would land ahead of the hook's own transaction. Mined
-  history holds the updates that landed for the transactions that were there. The next section
-  measures it live.
+Vault 2.1 was tested with six public-mempool swaps of 1 USDC and 0.0006 WETH in alternation, each with the gas limit that a public node returns from `eth_estimateGas`. All six paid at least the v3 quote taken inside the same transaction, none reverted, and four went through the makers, with their updates directly before the swap.
 
-## Live on mainnet
+| Swap | Block | Builder | Path | Output against the v3 quote | Gas used | Gas estimate |
+|---|---|---|---|---|---|---|
+| [`0x3b781afb…6dea5a`](https://etherscan.io/tx/0x3b781afb178ba6aca996789c20936cf2fcbcb8c01cb27795a500104c8c6dea5a) | [26,493,906](https://etherscan.io/block/26493906) | BuilderNet | makers | +1.24 bps | 1,606,710 | 6,446,182 |
+| [`0xcc6aef04…043222`](https://etherscan.io/tx/0xcc6aef049b8c3bfe61f4b0adb41b41824f0c56e52c327e2bb265f27c7f043222) | [26,493,909](https://etherscan.io/block/26493909) | Titan | makers | +1.44 bps | 1,632,589 | 6,459,652 |
+| [`0x24876dfd…5e3ff3`](https://etherscan.io/tx/0x24876dfd2bb913fd41c969b27c64ae97e8d837c618e2aefdb9eb20ee705e3ff3) | [26,493,911](https://etherscan.io/block/26493911) | BuilderNet | v3 | +0.00 bps | 1,344,388 | 6,488,869 |
+| [`0x0102b485…7ee612`](https://etherscan.io/tx/0x0102b4853a34b7eb21629737f24d6a24ae3fd4c21c4d806d0baa1a20f97ee612) | [26,493,913](https://etherscan.io/block/26493913) | Titan | v3 | +0.00 bps | 912,354 | 6,436,838 |
+| [`0xa303c5e4…4a9a43`](https://etherscan.io/tx/0xa303c5e41641e3f7e69da4907bf72c8f1a4c10be00c82bdd835f7721484a9a43) | [26,493,915](https://etherscan.io/block/26493915) | Titan | makers | +7.15 bps | 1,596,424 | 6,450,516 |
+| [`0x7ccd4843…80570b`](https://etherscan.io/tx/0x7ccd484360091e22ff1cfd4e73250ace9315d99eb3f7805ea4913d16a580570b) | [26,493,916](https://etherscan.io/block/26493916) | Quasar | makers | +0.50 bps | 1,562,559 | 6,489,646 |
 
-Probes deployed from the project's wallet ask the nine venues for two-sided quotes inside real
-transactions (`script/live_probe.py`; every row in `script/live/probes.jsonl`).
+The two swaps that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second. A $1 swap uses more gas than it gains, so this table shows the mechanism and no economic result. For a realistic size I sent two swaps of $1,000 through the vault 2.1 pool with the input borrowed from the PoolManager inside one `unlock` and sold back on v3 in the same transaction, reverting unless the first leg paid more than the v3 quote. These two were Titan bundles, not public-mempool swaps, retried each block so that a stale block cost nothing.
 
-| Transaction | Sent | Reference formed |
-|---|---|---|
-| reads the venues | 20 (10 through Titan's RPC, 10 public) | 1 |
-| reads through LambdaClass's router (`quoteVenueV1`) | 12 | 0 |
-| a Titan bundle: a router quote, then the read | 5 | 0 |
-| the read as a Titan bundle offered every block, kept only if it forms | 80 blocks | 3, after 57, 22 and 1 blocks |
-| sells 0.00005 WETH to each venue, then reads (`src/probe/WakeProbe.sol`) | 4 included | 3: every Titan-built block, 7 venues fresh; none in the one Quasar built |
+| Direction | Size | Transaction | Block, builder | First leg against the v3 quote | Round trip | Gas |
+|---|---|---|---|---|---|---|
+| WETH in | 0.5948 WETH (about $1,000) | [`0xeec6db0d…c9e856`](https://etherscan.io/tx/0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856) | [26,494,103](https://etherscan.io/block/26494103), Titan | +3.53 bps (998.778 against 998.425 USDC) | lost 6.9 bps | 1,681,620 |
+| USDC in | 1,000 USDC | [`0x5c243f2d…b6e115`](https://etherscan.io/tx/0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115) | [26,494,104](https://etherscan.io/block/26494104), Titan | +5.63 bps (0.595721 against 0.595385 WETH) | lost 4.8 bps | 1,674,778 |
 
-A maker can have its quote land in every block, or only when a taker in the block trades against
-its pool, and then the latest quote is placed just before that taker (Titan's maker documentation).
-A transaction that only reads is no taker. One that sells a little to each maker first is, and the
-makers' prices are there for the rest of it. `RebalanceHelper.wakeAndRebalance` does that ahead of a
-rebalance: the sales are the keeper's, at the makers' own prices (the 23 probe sales sold 0.00115 WETH
-for 2.076 USDC, 1,805.5 per WETH, against reference mids of 1,805.1 to 1,806.4), and a sale that fails
-or delivers short is skipped and undone. So far it holds in Titan's blocks only, about half of all
-blocks on 19 November (relayscan.io), and on a small sample.
+## Size, after gas, across real block states
 
-## Demo
+Nothing in this section is a mainnet receipt: each number is measured on a fork or simulated with Titan's state. The scorecard takes the state overrides that Titan expects for the block it is building, forks mainnet at the parent block, applies them, and runs the same swap through the deployed vault 2.1 bytecode and through Uniswap v3 0.05%, v3 0.01% and v4's hookless native ETH/USDC pool, all via the Universal Router, with the gas of each route counted cold.
 
-```
-./script/demo/run.sh
-```
+<!-- numbers: scorecard batch of 25 Nov evening -->
+Measured on a fork, 6 states between 18:27 and 18:51 UTC on 25 Nov (base fee 0.25 to 0.40 gwei), the hook against the best Uniswap alternative chosen after gas, median in bps, USDC in / WETH in:
 
-prints three scenes with the numbers of the run: an intent on the reference executing with its
-inventory sold to the best-quoting maker at or above the floor; a pushed pool price that the
-reference does not follow, the intents refused and the pool traded back; and the hour of 29 October
-2026 in which the makers stopped quoting, on mined state. Nothing is broadcast. What it needs and
-the cache it fills are in `script/demo/README.md`.
+| Size | Maker path filled | Before gas | After gas, base fee | After gas, 1 gwei | After gas, 5 gwei |
+|---|---|---|---|---|---|
+| $1,000 | 4/6, 3/6 | +1.05, +0.36 | -7.29, -6.48 | -25.40, -26.48 | -136.93, -139.56 |
+| $10,000 | 5/6, 4/6 | +9.01, +2.11 | +8.24, +1.40 | +6.41, -0.27 | -4.82, -9.58 |
+| $50,000 | 5/6, 5/6 | +17.93, +10.80 | +17.78, +10.65 | +17.41, +10.32 | +15.20, +8.37 |
 
-## Keeper
+None of the 36 hook swaps reverted. With the production gate, the $1,000 swaps go to Uniswap at every gas price, the $10,000 swaps through the hook at the base fee and at 1 gwei but not at 5 gwei, and the $50,000 swaps through it at all three. Six states test the pipeline and say little about a distribution.
 
-`keeper/` is a Rust service that holds a curator's signed intents and submits each one, block after
-block, until it executes: the curator signs once and the waiting for a block with a reference is the
-keeper's. It takes intents over HTTP, checks the EIP-712 signature against the vault's curator, and
-sends one single-transaction bundle per block to Titan's builder, which leaves a transaction that
-would revert out of the block, so a refused attempt costs nothing. It decodes the vault's refusals
-to tell an intent that can still execute from one that cannot, and can submit through
-`RebalanceHelper` when an intent asks for the pool to be traded back first. It has run against a
-vault deployed by `script/Deploy.s.sol` on a local fork and has not sent a transaction to mainnet.
-See `keeper/README.md`.
+Simulated with Titan's state, the quote of the maker path against v3 0.05% was sampled every 5 minutes over 8 hours (96 samples per size). The median is +3.4 to +4.6 bps at $170 to $1,000, +5.6 to +6.4 bps at $10,000 and +14.4 to +15.0 bps at $50,000, negative in 17% to 29% of the samples below $1,000 and never at $50,000. This is a quote, and my own $1 fills came out below it because the dust is half of a $1 swap.
 
-```
-cd keeper && cargo test
-```
+For the other pairs, both sources are before gas and after fees. The simulated column is a survey of five snapshots over 20 minutes, the best single maker against the best single Uniswap pool. The fork column runs the hook with Titan's overrides for block 26,493,826 against the better of v3 and the hookless v4 pool of the pair.
 
-## Run
+| Pair, sold token | $1,000 simulated | $1,000 fork | $10,000 simulated | $10,000 fork |
+|---|---|---|---|---|
+| WETH/USDT, WETH | +11.0 | +29 | +17.0 | +34 |
+| WETH/USDT, USDT | -1.8 | 0 (Uniswap fills) | -0.1 | 0 (Uniswap fills) |
+| USDC/WBTC, WBTC | +23.0 | +46 | +43.4 | +47 |
+| USDC/WBTC, USDC | +2.2 | +9 | +19.6 | +11 |
+| USDC/cbBTC, cbBTC | +49.7 | +48 | +61.9 | +56 |
+| USDC/cbBTC, USDC | +21.4 | +20 | +30.3 | +29 |
+
+The last figure is a counterfactual. In an 8-hour window of the night of 24 to 25 November (blocks 26,488,100 to 26,490,500, 7,370 real ETH/USDC swaps on Uniswap), a router that sent a swap through the hook only when its expected value was positive would have given the swappers of the v3 0.05% pool about $3,064 more on $5.36M of routed volume, 5.7 bps. It takes the nearest 5-minute simulated edge for each swap and assumes that a swap lands with the makers' updates with probability 0.773, the share of blocks built by Titan, Quasar and BuilderNet in that window (1,855 of 2,401). The same model gives $2,008 at 1 gwei and $411 at 5 gwei, and $1,937 at a probability of 0.5. It is an upper bound: the edge is sampled, and the replay does not check that the makers' depth absorbs the flow.
+
+## What it does not do
+
+Gas is the first limit. A fill on mainnet used 1.56M to 1.68M gas and a fallback 0.9M to 1.3M, against roughly 150k for a v3 swap, so at 0.34 gwei the attempt costs about $0.85 more than v3, and the maker improvement pays for it from about $2,000 to $3,000 of input (inferred from the measured gas, not measured as a break-even). At 5 gwei the fork scorecard only shows a gain at $50,000. The estimate a wallet shows is about 6.4M gas, because the reserve is 5,805,555 (the 3,755,555 the reference needs to read, plus 2,050,000 for the rest of the path) and `eth_estimateGas` returns the lowest limit that succeeds. Only the gas used is paid.
+
+The makers' prices arrive only from cooperating builders. The three that placed them in the tests built 77% of the blocks of one 8-hour window, and a builder can stop at any time; Eureka placed none in two tries. The mainnet vault 2.1 uses a demo gate, `EDGE_BPS` 10,000, so that swaps of $1 try the makers, while the production value is 4, which sends a swap below roughly 0.65 ETH at 0.2 gwei to the baseline. The mainnet evidence at size is two $1,000 Titan bundles, and no public-mempool swap above a few dollars. A router does not see the price by itself: a plain simulation, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output at more gas, so a router has to simulate with Titan's public state overrides to see the maker price, which is what the Swap page does. Also, the dust sale is visible in the code and anyone can copy it, so there is no moat.
+
+## The path that led here
+
+Vault 1 was a curated vault, routable by aggregators, which held a concentrated position and rebalanced on the makers' reference. In 31 hours it received 72 external swaps, $72.40 in total, and its liquidity providers ended 0.455 USDC below v3 (0.63% of the volume, 0.420 of it in Titan blocks), which I read as arbitrage against the makers' fresher price; the pool held about $40, so the amounts are cents and the sign is what was measured. Vault 2 replaced the curator's signed intents with a permissionless recentre and a swap path that fills from the makers, and it reverted without fresh makers, so no simulation could produce an output or a gas figure. Vault 2.1 adds the baseline, the gate, the undone self-call and the fallback, so a simulation returns what Uniswap pays and a swap gets at least the baseline quote of its own transaction, before gas.
+
+## Contracts
+
+Ethereum mainnet.
+
+| What | Address |
+|---|---|
+| Vault 2.1 hook, `AggregatorVaultHook` (pool `0x843064e1…4ff407`, USDC/WETH, fee 500) | [`0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888`](https://etherscan.io/address/0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888) |
+| Vault 2.1 `AggregatorLib` | [`0x8d8109d44b35ca8b483fd52ad424f80bec9a0458`](https://etherscan.io/address/0x8d8109d44b35ca8b483fd52ad424f80bec9a0458) |
+| Vault 2 hook, `AggregatorVaultHook` | [`0xE5cdD7431Cf1395AE287c2BE1876b76d14322888`](https://etherscan.io/address/0xE5cdD7431Cf1395AE287c2BE1876b76d14322888) |
+| `PropAmmReference` (five makers, quorum 3), shared by vaults 2 and 2.1 | [`0xF7372E7D53711f837579a5a917a7E7cB33bF3195`](https://etherscan.io/address/0xF7372E7D53711f837579a5a917a7E7cB33bF3195) |
+| `BlockReference`, shared | [`0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024`](https://etherscan.io/address/0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024) |
+| Vault 1 hook, `CuratedVaultHook` | [`0x21d478D40e5DF9b22AEf0559F82eA0F5f6c66800`](https://etherscan.io/address/0x21d478D40e5DF9b22AEf0559F82eA0F5f6c66800) |
+| Vault 1 `RebalanceHelper` | [`0xf89cBe92A34efbAaE3855e76d609b845AA7C90Ba`](https://etherscan.io/address/0xf89cBe92A34efbAaE3855e76d609b845AA7C90Ba) |
+| `UnlockProbe` (dust sales inside `PoolManager.unlock`) | [`0xA3Fe41551ed96aC6593D7Aca66b7c8BA8eF9681f`](https://etherscan.io/address/0xA3Fe41551ed96aC6593D7Aca66b7c8BA8eF9681f) |
+| `PokeProbe` with `pokeAtLeast` | [`0xd3dB504622f3af4Fdf1dD9B35315003bAaEeaff7`](https://etherscan.io/address/0xd3dB504622f3af4Fdf1dD9B35315003bAaEeaff7) |
+| `FlashProbe` | [`0x09957a4d4F49fabC8dB5AcfB272B000CC7439a0f`](https://etherscan.io/address/0x09957a4d4F49fabC8dB5AcfB272B000CC7439a0f) |
+
+## Repository
+
+`src/` has the contracts: `AggregatorVaultHook` with `AggregatorLib` (vaults 2 and 2.1), `CuratedVaultHook` and `RecenteringVaultHook` (vault 1), `PropAmmReference` and `BlockReference` (the reference), `periphery/` and `probe/`. `test/` has the unit, fuzz, invariant and fork tests, with the Titan fixtures under `test/fixtures/`. `script/` has the deployment, the live runs, the scorecard and the probes, documented in `script/README.md`, and `script/demo/run.sh` prints a three-scene demo on forks. `keeper/` is the Rust service that submits the signed intents of vault 1; its `anvil1.keystore.json` is Anvil's public test account. `web/` is the site and the Swap page, and `broadcast/` and `broadcast-v21/` hold Foundry's deployment records.
 
 ```
 git submodule update --init --recursive
-forge test                                  # everything
-forge test --no-match-contract Fork         # unit tests only, no network
-forge test --match-contract Fork -vv        # fork tests, with the quotes and gas they log
-forge build --sizes                         # the hook is 18.7 kB of the 24.6 kB limit, the libraries 10.0 and 7.3 kB
+forge test -j1                              # 522 passed, 1 skipped (the scorecard, which needs SCORECARD_FIXTURE)
+forge test -j1 --no-match-contract Fork     # unit tests only, no network
+forge build --sizes                         # AggregatorVaultHook is 24,570 bytes of the 24,576 limit
 ```
 
-The fixture's fork tests pin block 26,431,092 and need an archive RPC until Foundry has cached that block.
-The default is a public endpoint that rate-limits: a first run can fail with HTTP 429, and running it
-again completes, because every run adds to the cache. `MAINNET_RPC_URL` sets another endpoint.
-`test/MinedState.fork.t.sol` pins six more blocks and replays two of them transaction by transaction,
-which took four or five runs to cache from the public endpoint.
+The fork tests pin past blocks and need an archive endpoint in `MAINNET_RPC_URL`; the default is a public one that rate-limits, so a first run can fail with HTTP 429 and the next completes from the cache. The keeper has its own tests (`cd keeper && cargo test`).
 
-To capture a new fixture (Python 3 with `requests`):
+The Swap page quotes Uniswap v3, the pool's plain quote and its quote under Titan's state, and sends the swap through the Universal Router from an injected wallet. To run it:
 
 ```
-python3 script/fetch_fixture.py
+cd web && npm install && npm run dev        # then open the printed address, route #swap
 ```
 
-and point `FIXTURE` in the two fork test files at the new one. The tests that pin this
-fixture's numbers will need the new ones.
+It points at the vault 2.1 hook, and `?hook=0x...` in the address changes that. The measurements above come from `script/public_swaps.py`, `aggregator_run.py` and the probes in `script/probe/`, and every transaction is a row in `script/live/*.jsonl` or `script/probe/*.jsonl`. The logs next to them are raw: tracebacks and failed attempts are left in.
 
 ## Credits
 
-- The venue interface (`src/interfaces/IPropAMM.sol`) takes its signatures from LambdaClass's
-  [propamm-router-contracts](https://github.com/lambdaclass/propamm-router-contracts) (MIT),
-  `src/interfaces/IPropAMM.sol` at commit `eb8adc7` (`quote` and `swap`). The override recipe the
-  fixture script follows is the one in that repository's README.
-- Uniswap [v4-core](https://github.com/Uniswap/v4-core) at `59d3ecf` and
-  [v4-periphery](https://github.com/Uniswap/v4-periphery) at `3779387`: `BaseHook`, `HookMiner`,
-  `LiquidityAmounts` and the core libraries, used as dependencies.
-- OpenZeppelin Contracts 5.0.2 (the copy v4-core vendors): `ERC20`, `EIP712`, `SignatureChecker`,
-  `SafeERC20`, `Math`.
+- LambdaClass [propamm-router-contracts](https://github.com/lambdaclass/propamm-router-contracts) (MIT), commit `eb8adc7`: the `IPropAMM` and router interfaces (`src/interfaces/IPropAMM.sol`, `src/probe/RouterProbe.sol`) and the credit check of a venue leg, from `_dispatchVenue` in `src/PropAMMRouter.sol`.
+- Uniswap [v4-hooks-public](https://github.com/Uniswap/v4-hooks-public) (MIT), commit `c45509f`: the event, the v3 leg, `_conductSwap` and the v2 and v3 aggregators in `AggregatorLib`, from `UniswapV3Aggregator.sol`, `UniswapV2Aggregator.sol` and `IAggregatorHook`.
+- Uniswap [v4-periphery](https://github.com/Uniswap/v4-periphery) (MIT), commit `3779387e5d296f39df543d23524b050f89a62917`: the revert-quote pattern of `V4Quoter` (`_quoteExactInputSingle`, `QuoterRevert`) in `AggregatorLib`, and `BaseHook`, `HookMiner` and `LiquidityAmounts` as dependencies.
+- Uniswap [v4-core](https://github.com/Uniswap/v4-core) at `59d3ecf`, and OpenZeppelin Contracts 5.0.2 (the copy v4-core vendors), as dependencies.

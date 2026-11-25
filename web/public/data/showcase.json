@@ -97,7 +97,7 @@
       "otherCallers": { "volumeUsd": 53288870, "lpResultUsd": -11729, "markoutBps": -2.2 },
       "netUsd": -7322
     },
-    "source": "A measurement of the first vault's LPs ('about -$7,300 net at five minutes, in one day, on one pool'): 300 s markouts against Binance's ETHUSDC 1-second close, volume-weighted, LPs' side, net of fees, before gas): +4,407 - 11,729 = -7,322 dollars, rounded to 7,300 in the file. Window: blocks 26,341,884 to 26,349,084 and those blocks' timestamps."
+    "source": "'About -$7,300 net at five minutes, in one day, on one pool': 300 s markouts against Binance's ETHUSDC 1-second close, volume-weighted, LPs' side, net of fees, before gas: +4,407 - 11,729 = -7,322 dollars, rounded to 7,300 in the file. Window: blocks 26,341,884 to 26,349,084 and those blocks' timestamps."
   },
   "limits": [
     { "name": "Range centre from the reference", "value": "≤ 0.30%" },
