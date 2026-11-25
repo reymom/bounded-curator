@@ -53,6 +53,51 @@ half-width of the ranges it places (default `INIT_HALF_WIDTH`, 600) and `RECENTE
 the reference must move from the range's centre first (default half the half-width). Without
 `RECENTER` the deployment is the one above.
 
+## `Deploy.s.sol`, the aggregator vault for any pair
+
+`runAggregator()` deploys vault 2.1 (reference, block reference, hook, pool) for the pair `PAIR` names:
+`USDC_WETH` (default), `WETH_USDT`, `USDC_WBTC`, `USDC_CBBTC` or `CUSTOM`. A preset is the table in `pair()`: base and
+quote token, the makers (at the address each answers `quote` and `swap` at), the Uniswap v3 pool the vault is priced
+against and falls back to, the pool that prices one token in WETH (zero when the base is WETH), the dust the first swap
+of a block sells to each maker, and the reference's base amount and venue gas. Any of `BASE`, `QUOTE`, `MAKERS`
+(comma-separated), `V3_POOL`, `ETH_POOL`, `DUST_BASE`, `DUST_QUOTE`, `REFERENCE_BASE_AMOUNT`, `REFERENCE_VENUE_GAS`,
+`AGG_TOLERANCE_BPS` (20) and `AGG_QUORUM` (3) replaces its field; `CUSTOM` starts empty. The script checks that each
+v3 pool is the factory's (`getPool(token0, token1, fee())`) and that the vault's pool is of the pair.
+
+| `PAIR` | base / quote | makers | v3 pool | ETH pool |
+|--------|--------------|--------|---------|----------|
+| `USDC_WETH` | WETH / USDC | Goliath, Bebop, El Zorro, Kipseli, Tempest | USDC/WETH 0.05% `0x88e6...5640` | none |
+| `WETH_USDT` | WETH / USDT | Goliath, Tempest, Stelaxis, Jolt, Fermi | WETH/USDT 0.05% `0x11b8...97F6` | none |
+| `USDC_WBTC` | WBTC / USDC | Jolt, Stelaxis, Kipseli | WBTC/USDC 0.3% `0x99ac...Bc35` | USDC/WETH 0.05% |
+| `USDC_CBBTC` | cbBTC / USDC | Fermi, Kipseli, Metric | cbBTC/USDC 0.3% `0x4548...9E49` | USDC/WETH 0.05% |
+
+The gate (`EDGE_BPS` times the swap's value in wei against `PREMIUM_GAS` times the gas price) takes the value from the
+WETH side of the swap when the base is WETH. For `USDC_WBTC` and `USDC_CBBTC` it converts the swap's USDC amount to
+wei at the spot price of the ETH pool (`slot0`), and values a WBTC or cbBTC input at what Uniswap v3 pays for it in USDC.
+The hook emits `EthPoolSet` once, in its constructor, with the pool and which token it prices.
+
+Simulate a pair without sending anything (reads the fork URL only):
+
+```
+DEPLOY_MAINNET=true PAIR=USDC_WBTC forge script script/Deploy.s.sol --sig "runAggregator()" \
+  --fork-url <mainnet RPC> --sender <any address>
+```
+
+### A second pair over a library that is already deployed
+
+`AggregatorLib` is the same bytecode for every pair, so it is deployed once. `forge script` deploys it with CREATE2
+and links it, and skips the deployment when that address already holds code, so a second run of the script finds it.
+To name it explicitly, which also keeps the run from depending on the compiler's output being identical, pass it:
+
+```
+PAIR=USDC_WBTC forge script script/Deploy.s.sol --sig "runAggregator()" --rpc-url <RPC> ... \
+  --libraries src/libraries/AggregatorLib.sol:AggregatorLib:<address of the deployed library>
+```
+
+With `--libraries` the simulation lists no `AggregatorLib` transaction (checked with the dry run of `USDC_WBTC` and of
+`USDC_CBBTC`: five transactions with the library, four without). `PositionLib`, `RebalanceLib` and `RecenterLib` are
+linked the same way, by their own `--libraries` entries.
+
 ## `curator.py`
 
 A reference curator for one vault. It keeps the range centred on the market: Binance's mid off-chain,
