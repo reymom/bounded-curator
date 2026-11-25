@@ -41,3 +41,19 @@ first leg out 0.5957205376124813  v3 quote 0.5953853294025654  vs the v3 quote +
 back on v3 999.515927  round trip loss 0.484073 = 4.84 bps of the amount
 makers moving tokens in the transaction: Goliath, Bebop, ElZorro, Kipseli, Tempest
 updates landed before the transaction for 4 makers: 0xb09999a44e3240193193be9dd99cc73c8cc945a6, ElZorro, Kipseli, Tempest
+
+# 25 Nov night: 10,000 USDC in. Funding: 5.018 USDC bought for the probe with 0.00298 ETH via SwapRouter02, tx 0xececc191e8a4f0f9ac3c84c6830882b9714f760139beb03074b47cccdd38952e (block 26495315, 119,819 gas). Run attempt 14 of a 45-block window, max loss 6.3 USDC.
+block 26495331  builder 'Titan (titanbuilder.xyz)'  probe tx at index 18 of 162  status 1
+gas 1821852  price 0.0971 gwei  cost 0.000177 ETH
+    14 update  0xb09999a44e3240193193be9dd99cc73c8cc945a6 via registry  0xae497a1198eda4d1c3f65452ce16eec0c94102c34ec9b17ba1a2e9b090a7dd85
+    15 update  ElZorro    via registry  0xe8b7f5712fb83987d0273208d87c31bae5d8ffc07f001c0b01334769eb4f41f8
+    16 update  Kipseli    via registry  0x01131581942caa86723c00296825cd35290e705cba01a65f779b0de59dac1875
+    17 update  Tempest    via registry  0xd1cd67e6235d22ba0f039fe5560c529b5d91f0d371e47e0b9d59c6b6a6215541
+  (18 transactions before the probe's; makers updated before it: 4)
+
+PathFilled (the hook): makers  v3Quote 5928211656619353015
+direction usdc-in  amount in 10000.0 (USDC)
+first leg out 5.933831161527203  v3 quote 5.928211656619353  vs the v3 quote +9.48 bps
+back on v3 9994.843677  round trip loss 5.156323 = 5.16 bps of the amount
+makers moving tokens in the transaction: Goliath, Bebop, ElZorro, Kipseli, Tempest
+updates landed before the transaction for 4 makers: 0xb09999a44e3240193193be9dd99cc73c8cc945a6, ElZorro, Kipseli, Tempest
