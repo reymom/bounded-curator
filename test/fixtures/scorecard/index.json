@@ -1,0 +1,68 @@
+[
+ {
+  "file": "titan_26493984.json",
+  "targetBlock": 26493984,
+  "forkBlock": 26493983,
+  "targetSlot": 15733934,
+  "targetTime": 1795631231,
+  "forkBaseFee": 397622824,
+  "capturedAt": 1795631228,
+  "makers": 14,
+  "bytes": 36773
+ },
+ {
+  "file": "titan_26493985.json",
+  "targetBlock": 26493985,
+  "forkBlock": 26493984,
+  "targetSlot": 15733935,
+  "targetTime": 1795631243,
+  "forkBaseFee": 376384285,
+  "capturedAt": 1795631234,
+  "makers": 11,
+  "bytes": 28233
+ },
+ {
+  "file": "titan_26494015.json",
+  "targetBlock": 26494015,
+  "forkBlock": 26494014,
+  "targetSlot": 15733965,
+  "targetTime": 1795631603,
+  "forkBaseFee": 285718461,
+  "capturedAt": 1795631594,
+  "makers": 12,
+  "bytes": 32846
+ },
+ {
+  "file": "titan_26494045.json",
+  "targetBlock": 26494045,
+  "forkBlock": 26494044,
+  "targetSlot": 15733995,
+  "targetTime": 1795631963,
+  "forkBaseFee": 249107896,
+  "capturedAt": 1795631954,
+  "makers": 13,
+  "bytes": 31126
+ },
+ {
+  "file": "titan_26494074.json",
+  "targetBlock": 26494074,
+  "forkBlock": 26494073,
+  "targetSlot": 15734025,
+  "targetTime": 1795632323,
+  "forkBaseFee": 260872069,
+  "capturedAt": 1795632314,
+  "makers": 13,
+  "bytes": 32106
+ },
+ {
+  "file": "titan_26494103.json",
+  "targetBlock": 26494103,
+  "forkBlock": 26494102,
+  "targetSlot": 15734055,
+  "targetTime": 1795632683,
+  "forkBaseFee": 261744845,
+  "capturedAt": 1795632674,
+  "makers": 11,
+  "bytes": 28235
+ }
+]
