@@ -279,6 +279,8 @@ cargo test --test anvil_fork -- --ignored --nocapture    # needs anvil, forge an
   values computed with `cast` on a vault deployed by `script/Deploy.s.sol`, a signature against
   `cast wallet sign`, and what `recover` refuses. `test/KeeperVectors.t.sol` asserts the same
   struct hashes and the digest's construction in Solidity.
+- `tests/data/anvil1.keystore.json` is the keystore of Anvil's first account, whose private key is public
+  and well known; the keeper's signer tests and `tests/anvil_fork.rs` use it, and it holds no funds that matter.
 - `src/refusal.rs`, `src/machine.rs`, `src/config.rs`, `src/store.rs`, `src/signer.rs`: error
   decoding against `cast sig` selectors, the retry rules route by route, the environment
   overrides, a restart of the store, a Foundry keystore.

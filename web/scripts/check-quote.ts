@@ -1,4 +1,4 @@
-// Quotes one WETH->USDC swap the way the page does. Compare with spike/scripts/maker_quote.py.
+// Quotes one WETH->USDC swap the way the page does, from the makers and Uniswap v3 on the chain RPC.
 // Run: npx tsx scripts/check-quote.ts 0.6 [0xhook]
 import { quoteAll, bpsOver } from '../src/lib/swapQuote.ts'
 import { VAULT_2_HOOK } from '../src/config.ts'

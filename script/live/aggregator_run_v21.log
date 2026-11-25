@@ -171,7 +171,7 @@ base fee 0.334 gwei is above 0.3gwei: waiting
 base fee 0.311 gwei is above 0.3gwei: waiting
 base fee 0.313 gwei is above 0.3gwei: waiting
 base fee 0.281 gwei, at most 0.3gwei: deploying
-env: {'DEPLOY_MAINNET': 'true', 'FOUNDRY_BROADCAST': '/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/broadcast-v21', 'REFERENCE': '0xF7372E7D53711f837579a5a917a7E7cB33bF3195', 'BLOCK_REFERENCE': '0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024', 'EDGE_BPS': '10000'}
+env: {'DEPLOY_MAINNET': 'true', 'FOUNDRY_BROADCAST': './broadcast-v21', 'REFERENCE': '0xF7372E7D53711f837579a5a917a7E7cB33bF3195', 'BLOCK_REFERENCE': '0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024', 'EDGE_BPS': '10000'}
 No files changed, compilation skipped
 Script ran successfully.
 
@@ -210,9 +210,9 @@ Estimated amount required: 0.0053699704 ETH
 
 ONCHAIN EXECUTION COMPLETE & SUCCESSFUL.
 
-Transactions saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/broadcast-v21/Deploy.s.sol/1/runAggregator-latest.json
+Transactions saved to: ./broadcast-v21/Deploy.s.sol/1/runAggregator-latest.json
 
-Sensitive values saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/cache/Deploy.s.sol/1/runAggregator-latest.json
+Sensitive values saved to: ./cache/Deploy.s.sol/1/runAggregator-latest.json
 {
   "BlockReference": "0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024",
   "AggregatorVaultHook": "0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888",

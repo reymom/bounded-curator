@@ -111,6 +111,51 @@ With `--libraries` the simulation lists no `AggregatorLib` transaction (checked 
 `USDC_CBBTC`: five transactions with the library, four without). `PositionLib`, `RebalanceLib` and `RecenterLib` are
 linked the same way, by their own `--libraries` entries.
 
+## `scorecard_capture.py`, `scorecard_run.py`, `scorecard_report.py`
+
+The scorecard of vault 2.1 against the best Uniswap route, after gas, on the state a builder expected for a block.
+`scorecard_capture.py` writes Titan's state overrides for the block it is building into `test/fixtures/scorecard/`
+(read-only, public endpoints); `scorecard_run.py` runs `test/Scorecard.fork.t.sol` over every fixture not yet in
+`rows.jsonl` (forks only, nothing is sent); `scorecard_report.py` turns the rows into the markdown report, with the
+definitions of "best Uniswap alternative", "after gas" and the gas price scenarios at the top of its docstring.
+
+```
+python3 script/scorecard_capture.py --every 5 --hours 12
+python3 script/scorecard_run.py --rpc <mainnet RPC>
+python3 script/scorecard_report.py --out scorecard.md
+SCORECARD_FIXTURE=test/fixtures/scorecard/titan_<block>.json forge test --match-contract Scorecard -vv   # one fixture by hand
+```
+
+## `public_swaps.py`
+
+Public-mempool swaps through the aggregator vault, one at a time, to measure which builders fill them. Each is an
+ordinary Universal Router `execute` sent to public nodes, alternating USDC in and WETH in. A swap that lands in a
+block without the makers' updates reverts with `NoFreshPrice()` and pays its gas. The log keeps, per swap, the
+builder, the makers' updates before it in the block and what it paid against Uniswap v3's price
+(`script/live/public_swaps.jsonl`, or `public_swaps_v21.jsonl` with `LIVE_TAG=v21`).
+
+```
+python3 script/public_swaps.py run --n 6 --usdc-in 1 --weth-in 0.0006 --max-fee 0.35gwei --max-spend 0.0035
+python3 script/public_swaps.py report
+```
+
+## `probe/`
+
+Probes that send real transactions, each reading a keystore through `cast` (the key is never read by the script).
+Each script's docstring has its arguments.
+
+| Script | What it does |
+|--------|--------------|
+| `send_poke_probe.py` | One `PokeProbe.poke` through a public mempool, a private Titan transaction or a Titan bundle. |
+| `poke_ab.py`, `verify_poke_probe.py` | The A/B of a call that reverts without fresh makers against one that does not, and the decoding of each transaction. |
+| `send_unlock_probe.py`, `verify_unlock_probe.py` | The `UnlockProbe`: dust sales inside `PoolManager.unlock`, and what came before it in its block. |
+| `send_flash_probe.py` | The `FlashProbe`: a round trip of $1,000 to $3,000 through the vault 2.1 hook inside one `unlock`, as a Titan bundle that reverts unless the makers fill and the loss is bounded. |
+| `live_probe.py` | The first probe: whether the reference forms inside a real transaction, sent through Titan and the public mempool alternately. |
+
+## `Swap.s.sol`
+
+A swap through the Universal Router on a pool of the vaults; the Swap page does the same from a wallet.
+
 ## `curator.py`
 
 A reference curator for one vault. It keeps the range centred on the market: Binance's mid off-chain,
@@ -135,7 +180,7 @@ range needs), `status`, `withdraw`. Signs with the project keystore; `LIVE_RPC`,
 
 ## `aggregator_run.py`
 
-The first mainnet run of the aggregator vault, after `runAggregator()`: `deployment` reads the addresses
+The mainnet run of the aggregator vaults, after `runAggregator()`: `deployment` reads the addresses
 from the broadcast file, `approve` and `deposit` are ordinary transactions, `recenter` and `swap` go to
 Titan's builder as a bundle, block after block, until included (a bundle with a reverting transaction is
 left out of the block and costs nothing), and `verify` decodes the swap. Everything is signed through
@@ -166,3 +211,78 @@ local --mine` hands the transactions to the node.
 `AGG_TOLERANCE_BPS`, default 20) unless `REFERENCE` names one; the live vault keeps its reference. A woken
 reading needs every venue of the reference to fill the dust sale, so the venues are the ones that do.
 Fees: tip 0.05 gwei for the public transactions, 0.15 gwei for the bundles, max fee 0.45 gwei.
+
+## Vault 2.1 on mainnet, in order
+
+`LIVE_TAG=v21` points `aggregator_run.py` and `public_swaps.py` at vault 2.1. Vault 2's files
+(`script/live/aggregator.json`, `public_swaps.jsonl`, `broadcast/`) are then left alone: 2.1 writes
+`script/live/aggregator_v21.json`, `public_swaps_v21.jsonl`, `aggregator_run_v21.log` and forge's records in
+`broadcast-v21/`. The deploy reuses the live `PropAmmReference` and `BlockReference`; `Deploy.s.sol` does not deploy
+a new block reference when `BLOCK_REFERENCE` is set.
+
+The gate is `notional * EDGE_BPS / 1e4 >= PREMIUM_GAS * tx.gasprice`, with `PREMIUM_GAS` 1,300,000. The production
+value is `EDGE_BPS=4` (the default). The mainnet deployment uses `EDGE_BPS=10000`, so that swaps of one dollar try the
+makers:
+
+| EDGE_BPS | smallest swap that tries the makers at 0.2 gwei | at 0.35 gwei | at 0.5 gwei |
+|----------|------|------|------|
+| 4 (production) | 0.65 ETH | 1.14 ETH | 1.63 ETH |
+| 500 | 0.0052 ETH (~$8.6) | 0.0091 ETH (~$15) | 0.013 ETH (~$22) |
+| 10000 | 0.00026 ETH (~$0.43) | 0.00046 ETH (~$0.75) | 0.00065 ETH (~$1.08) |
+
+With 500, a swap of one dollar does not try the makers at 0.2 to 0.5 gwei (fork: 303k gas, straight to v3).
+`PREMIUM_GAS` and `SWAP_GAS_RESERVE` (default `minReadGas + 2,050,000` = 5,805,555) stay at their defaults.
+
+1. Read the wallet (read only): `export LIVE_TAG=v21` and `cast balance <wallet> --rpc-url <RPC>`.
+
+2. Deploy. It waits for a base fee under 0.3 gwei, polling every 12 s, then broadcasts:
+
+       export LIVE_TAG=v21
+       python3 script/aggregator_run.py deploy --broadcast --max-base-fee 0.3gwei --tip 0.05gwei --max-fee 0.4gwei \
+         --env EDGE_BPS=10000 2>&1 | tee -a script/live/aggregator_run_v21.log
+
+   Gas 9.72M (`AggregatorLib` 3.97M, the hook 5.64M, `initializePool` 0.11M; forge's estimate of 13.4M is a limit).
+   It writes `aggregator_v21.json` and prints `v3Config` (`edgeBps` 10000, `premiumGas` 1300000, `swapGasReserve`
+   5805555, `v3Pool` 0x88e6...5640). If the script died after broadcasting, `python3 script/aggregator_run.py
+   deployment` rebuilds the file from `broadcast-v21/`.
+
+3. Read back: `python3 script/aggregator_run.py deployment` and `info` (free; `info` says whether a recentre is due).
+
+4. Approvals (the vault's two; the rest are skipped when present):
+
+       python3 script/aggregator_run.py approve --max-fee 0.35gwei 2>&1 | tee -a script/live/aggregator_run_v21.log
+
+5. Deposit:
+
+       python3 script/aggregator_run.py deposit --usdc 1.5 --weth 0.0009 --max-fee 0.35gwei 2>&1 | tee -a script/live/aggregator_run_v21.log
+
+6. Recentre only if `info` says it is due: `python3 script/aggregator_run.py recenter --route titan --max-fee 0.35gwei`.
+
+7. Swaps, public mempool, Universal Router, gas limit from `eth_estimateGas`, alternating USDC in and WETH in:
+
+       python3 script/public_swaps.py run --n 6 --usdc-in 1 --weth-in 0.0006 --max-fee 0.35gwei --max-spend 0.0035 \
+         2>&1 | tee -a script/live/aggregator_run_v21.log
+
+   The limit is the node's estimate (about 6.43M, it carries the gas reserve; only gas used is paid), and the balance
+   check needs limit times max fee in the wallet at send time. Gas used per swap, measured on the fork: gate skipped
+   (v3 only) 0.30M; makers tried and stale, then v3: 0.91M; makers fresh and filling: 1.88M. `--max-spend` stops
+   the run once it has spent that much ETH. Each swap is logged in `public_swaps_v21.jsonl` with the estimate, the
+   gas used, `path` (makers, v3 or v4), `v3_quote` and `vs_v3_quote_bps`.
+
+8. Verify each swap:
+
+       python3 script/aggregator_run.py verify <tx hash> 2>&1 | tee -a script/live/aggregator_run_v21.log
+
+   It reports the builder, the makers' updates placed before the transaction, the `PathFilled` path, the v3 quote
+   for the whole input, the output against it, and the hookless Uniswap pool for comparison.
+
+Rehearsal on an anvil fork, with no keystore:
+
+    anvil --fork-url <RPC> --port 8546 --block-base-fee-per-gas 250000000
+    export LIVE_RPC=http://127.0.0.1:8546 LIVE_TAG=v21 LIVE_PRIVATE_KEY=<an anvil key> \
+           LIVE_DIR=<scratch dir>/live LIVE_BROADCAST_DIR=<scratch dir>/bc
+    python3 script/aggregator_run.py deploy --broadcast --max-base-fee 5gwei --env EDGE_BPS=10000
+
+With `LIVE_RPC` set no other node is read or written, and `LIVE_PRIVATE_KEY` replaces the keystore.
+
+The logs under `script/live/` and `script/probe/` are raw: tracebacks and failed attempts are left in them.

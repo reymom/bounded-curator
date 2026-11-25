@@ -2,7 +2,7 @@
 """Turn the scorecard's rows into the markdown report.
 
     python3 script/scorecard_report.py                       # prints the report
-    python3 script/scorecard_report.py --out ../spike/results/scorecard_v21.md
+    python3 script/scorecard_report.py --out scorecard.md
 
 Input: test/fixtures/scorecard/rows.jsonl (script/scorecard_run.py) and index.json (capture times).
 For each fixture, direction and size the rows hold the output and gas of the live vault 2.1 hook and of

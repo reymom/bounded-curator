@@ -130,20 +130,20 @@ urllib3.exceptions.ProtocolError: ('Connection aborted.', ConnectionResetError(1
 During handling of the above exception, another exception occurred:
 
 Traceback (most recent call last):
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/script/public_swaps.py", line 287, in <module>
+  File "./script/public_swaps.py", line 287, in <module>
     main()
     ~~~~^^
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/script/public_swaps.py", line 281, in main
+  File "./script/public_swaps.py", line 281, in main
     args.f(args)
     ~~~~~~^^^^^^
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/script/public_swaps.py", line 220, in run
+  File "./script/public_swaps.py", line 220, in run
     rec = send_one(d, args, zero_for_one, want, names, venues)
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/script/public_swaps.py", line 135, in send_one
+  File "./script/public_swaps.py", line 135, in send_one
     h = ar.head()
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/script/aggregator_run.py", line 122, in head
+  File "./script/aggregator_run.py", line 122, in head
     return int(rpc("eth_blockNumber", []), 16)
                ~~~^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/script/aggregator_run.py", line 100, in rpc
+  File "./script/aggregator_run.py", line 100, in rpc
     r = requests.post(url or RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=60)
   File "/usr/lib/python3.14/site-packages/requests/api.py", line 134, in post
     return request("post", url, data=data, json=json, **kwargs)

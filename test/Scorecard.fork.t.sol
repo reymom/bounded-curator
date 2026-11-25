@@ -26,7 +26,7 @@ interface IV3Slot0 {
 /// Router, and so do the direct Uniswap routes, from the same snapshot. One JSON line per direction and
 /// size, printed as `SCOREROW {...}`; `script/scorecard_run.py` collects them.
 ///
-/// Opt-in: without `SCORECARD_FIXTURE` (a fixture path) the test does nothing and does not fork.
+/// Opt-in: without `SCORECARD_FIXTURE` (a fixture path) the test is skipped and does not fork.
 ///
 ///     SCORECARD_FIXTURE=test/fixtures/scorecard/titan_<block>.json forge test --match-contract Scorecard -vv
 ///
@@ -84,7 +84,10 @@ contract ScorecardForkTest is TitanFixture {
 
     function setUp() public {
         string memory path = vm.envOr("SCORECARD_FIXTURE", string(""));
-        if (bytes(path).length == 0) return;
+        if (bytes(path).length == 0) {
+            vm.skip(true);
+            return;
+        }
         active = true;
         Fixture memory f = _loadFixture(path);
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), f.forkBlock);

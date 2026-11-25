@@ -1,9 +1,9 @@
 sent lenient 0x860ab46835eb05df8342b56f3604cd18a9c9b74bb751f82150d5b8ee039ddbf5 nonce 119 after block 26484682
 Traceback (most recent call last):
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-probe/script/probe/poke_ab.py", line 135, in <module>
+  File "./script/probe/poke_ab.py", line 135, in <module>
     main()
     ~~~~^^
-  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-probe/script/probe/poke_ab.py", line 129, in main
+  File "./script/probe/poke_ab.py", line 129, in main
     print(f"  #{k} {rec['arm']:7s} status {rec.get('status', rec['outcome'])} builder {rec.get('builder', '-')[:20]!r} "
                                                              ~~~^^^^^^^^^^^
 KeyError: 'outcome'

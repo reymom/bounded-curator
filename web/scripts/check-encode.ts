@@ -1,5 +1,5 @@
 // Checks that the page's swap encoding equals what Foundry's `cast abi-encode` produces
-// (the same calls as bc-aggregator/script/public_swaps.py encode()).
+// (the same calls as encode() in script/public_swaps.py).
 // Run: npx tsx scripts/check-encode.ts
 import { execFileSync } from 'node:child_process'
 import { encodeV4SwapInput, poolKeyFor } from '../src/lib/swapEncode.ts'

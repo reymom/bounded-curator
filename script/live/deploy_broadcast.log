@@ -37,9 +37,9 @@ Estimated amount required: 0.0085983885 ETH
 
 ONCHAIN EXECUTION COMPLETE & SUCCESSFUL.
 
-Transactions saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/broadcast/Deploy.s.sol/1/runAggregator-latest.json
+Transactions saved to: ./broadcast/Deploy.s.sol/1/runAggregator-latest.json
 
-Sensitive values saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-aggregator/cache/Deploy.s.sol/1/runAggregator-latest.json
+Sensitive values saved to: ./cache/Deploy.s.sol/1/runAggregator-latest.json
 {
   "BlockReference": "0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024",
   "AggregatorVaultHook": "0xE5cdD7431Cf1395AE287c2BE1876b76d14322888",
