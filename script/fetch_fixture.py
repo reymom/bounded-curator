@@ -54,12 +54,9 @@ def merge(venues):
     return merged
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rpc", default=os.environ.get("MAINNET_RPC_URL", DEFAULT_RPC))
-    parser.add_argument("--out", default=None)
-    args = parser.parse_args()
-
+def capture(rpc_url):
+    """Titan's overrides for the block being built, as a fixture dict. Exits when there are none."""
+    args = argparse.Namespace(rpc=rpc_url)
     venues = rpc(TITAN_URL, "titan_getPammVenues", [])["venues"]
     if not venues:
         sys.exit("Titan returned no venues")
@@ -116,6 +113,7 @@ def main():
         "headAtCapture": head,
         "forkBlock": fork_block,
         "forkBlockTime": int(parent["timestamp"], 16),
+        "forkBaseFee": int(parent.get("baseFeePerGas", "0x0"), 16),
         "targetBlock": target_block,
         "targetSlot": slot,
         "targetTime": BEACON_GENESIS + SECONDS_PER_SLOT * slot,
@@ -135,6 +133,29 @@ def main():
         "nonces": nonces,
         "code": code,
     }
+    return fixture
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--rpc", default=os.environ.get("MAINNET_RPC_URL", DEFAULT_RPC))
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args()
+
+    fixture = capture(args.rpc)
+    target_block, slot, fork_block, head = (
+        fixture["targetBlock"],
+        fixture["targetSlot"],
+        fixture["forkBlock"],
+        fixture["headAtCapture"],
+    )
+    venues = fixture["makers"]
+    storage, balances, code, full_state = (
+        fixture["storage"],
+        fixture["balances"],
+        fixture["code"],
+        fixture["fullStateAccounts"],
+    )
 
     out = args.out or os.path.join(os.path.dirname(__file__), "..", "test", "fixtures", f"titan_{target_block}.json")
     out = os.path.normpath(out)
