@@ -125,6 +125,28 @@ contract DeployForkTest is TitanFixture {
         assertFalse(vault.isLive(), "no liquidity yet");
     }
 
+    /// @dev `BLOCK_REFERENCE` makes the deployment reuse a block reference: none is created, the vault reads
+    /// the given one, and one over another price reference is refused.
+    function test_fork_deployAggregator_reusesTheGivenBlockReference() public {
+        DeployWithGivenBlockReference given = new DeployWithGivenBlockReference();
+        (PropAmmReference priceReference,) = given.deploy(address(given));
+        _applyOverrides(fixture);
+        (BlockReference first, AggregatorVaultHook firstVault) = given.deployAggregator(address(given), priceReference);
+
+        given.setGiven(address(first), 5_000_000); // a different reserve, so the vault is a new one
+        uint64 nonceBefore = vm.getNonce(address(given));
+        (BlockReference second, AggregatorVaultHook secondVault) =
+            given.deployAggregator(address(given), priceReference);
+        assertEq(address(second), address(first), "the given block reference is returned");
+        assertEq(address(secondVault.blockReference()), address(first), "and the new vault reads it");
+        assertTrue(address(secondVault) != address(firstVault));
+        assertEq(vm.getNonce(address(given)), nonceBefore, "the script created no contract");
+
+        PropAmmReference other = given.deployAggregatorReference();
+        vm.expectRevert(Deploy.BlockReferenceMismatch.selector);
+        given.deployAggregator(address(given), other);
+    }
+
     function test_runAggregator_refusesAnythingButALocalChain() public {
         vm.expectRevert(abi.encodeWithSelector(Deploy.LocalChainOnly.selector, 1));
         script.runAggregator();
@@ -133,6 +155,27 @@ contract DeployForkTest is TitanFixture {
     function test_run_refusesAnythingButALocalChain() public {
         vm.expectRevert(abi.encodeWithSelector(Deploy.LocalChainOnly.selector, 1));
         script.run();
+    }
+}
+
+/// @dev The deployment script with `BLOCK_REFERENCE` and the swap gas reserve a test chooses.
+contract DeployWithGivenBlockReference is Deploy {
+    address public given;
+    uint256 public reserve;
+
+    function setGiven(address given_, uint256 reserve_) external {
+        given = given_;
+        reserve = reserve_;
+    }
+
+    function _envAddress(string memory name, address fallback_) internal view override returns (address) {
+        if (given != address(0) && keccak256(bytes(name)) == keccak256("BLOCK_REFERENCE")) return given;
+        return super._envAddress(name, fallback_);
+    }
+
+    function _envUint(string memory name, uint256 fallback_) internal view override returns (uint256) {
+        if (reserve != 0 && keccak256(bytes(name)) == keccak256("SWAP_GAS_RESERVE")) return reserve;
+        return super._envUint(name, fallback_);
     }
 }
 

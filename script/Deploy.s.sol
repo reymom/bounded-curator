@@ -167,6 +167,11 @@ contract Deploy is Script {
         return vm.envOr(name, fallback_);
     }
 
+    /// @dev An address of the environment, or `fallback_`; virtual for the same reason as `_envUint`.
+    function _envAddress(string memory name, address fallback_) internal view virtual returns (address) {
+        return vm.envOr(name, fallback_);
+    }
+
     /// @dev The aggregator vault's address carries the vault's two permissions, `beforeSwap` and
     /// its return delta. It recentres on ranges of `RECENTER_HALF_WIDTH` (default `halfWidth`)
     /// once the reference has moved `RECENTER_MIN_DRIFT` (default half of it).
@@ -304,7 +309,7 @@ contract Deploy is Script {
     /// 64th each call keeps back and 200,000 for the rest (`BLOCK_REFERENCE_MIN_GAS` overrides it),
     /// and whose wakes count from the dust the aggregator vault sells (`DUST_WETH`, `DUST_USDC`).
     function _blockReference(PropAmmReference priceReference) internal returns (BlockReference blockReference) {
-        blockReference = BlockReference(vm.envOr("BLOCK_REFERENCE", address(0)));
+        blockReference = BlockReference(_envAddress("BLOCK_REFERENCE", address(0)));
         if (address(blockReference) == address(0)) {
             (,, uint32 venueGasLimit) = priceReference.config();
             uint256 minReadGas = priceReference.venues().length * 2 * uint256(venueGasLimit) * 64 / 63 + 200_000;
