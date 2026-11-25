@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Public-mempool swaps through the aggregator vault, one at a time, to measure which builders fill them.
 
-  python3 script/public_swaps.py run   [--n 20] [--usdc-in 1.2] [--weth-in 0.0006] [--dry-run]
+  python3 script/public_swaps.py run   [--n 20] [--usdc-in 1.2] [--weth-in 0.0006] [--gas estimate|N] [--dry-run]
   python3 script/public_swaps.py report
 
 Each swap is an ordinary Universal Router `execute` (V4_SWAP, SETTLE_ALL, TAKE_ALL) sent to public
@@ -19,6 +19,12 @@ For every swap the log keeps: the blocks it waited through and who built them, t
 its builder, our index, status, gas, the makers' updates in that block before our transaction and how
 far before it, and what the swap paid against Uniswap v3's price. One JSON line per swap in
 script/live/public_swaps.jsonl.
+
+`LIVE_TAG=v21` (as for aggregator_run.py) targets vault 2.1: its deployment file, and the log
+script/live/public_swaps_v21.jsonl. For it the gas limit is not chosen here: `--gas estimate` (the
+default with a tag) asks the public node for `eth_estimateGas`, as a wallet does, and sends with that
+limit; the log keeps the estimate next to the gas used, and which path (makers or Uniswap v3) filled.
+Without a tag the limit stays 6M by default, as vault 2 needs.
 
 Signed by the project keystore through Foundry, like aggregator_run.py; the key is never read here.
 """
@@ -39,7 +45,7 @@ _rpc = ar.rpc
 def _rpc_retry(method, params, url=None):
     """`aggregator_run.rpc`, retried on a dropped connection, alternating public nodes when no node is named.
     A node's JSON-RPC error (a revert, "already known") is not retried."""
-    urls = [url] if url else [ar.RPC, "https://eth.drpc.org"]
+    urls = [url] if url else ([ar.RPC] if ar.LOCAL else [ar.RPC, "https://eth.drpc.org"])
     last = None
     for attempt in range(8):
         try:
@@ -52,8 +58,9 @@ def _rpc_retry(method, params, url=None):
 
 ar.rpc = _rpc_retry
 
-LOG = ar.ROOT / "script" / "live" / "public_swaps.jsonl"
-BROADCAST = [ar.RPC, "https://eth.drpc.org"]  # two public nodes, so the swap reaches the mempool quickly
+LOG = ar.LIVE_DIR / f"public_swaps{ar.SUFFIX}.jsonl"
+# Two public nodes, so the swap reaches the mempool quickly; a rehearsal's local node only.
+BROADCAST = [ar.RPC] if ar.LOCAL else [ar.RPC, "https://eth.drpc.org"]
 TITAN_FEE_RECIPIENT = "0x4838b106fce9647bdf1e7877bf73ce8b0bad5f97"
 
 
@@ -134,20 +141,30 @@ def send_one(d, args, zero_for_one, amount_in, names, venues):
     cmds, inputs = encode(d, zero_for_one, amount_in, min_out)
     nonce = max(ar.nonce_of("latest"), ar.nonce_of("pending"))
     fee_args = argparse.Namespace(tip=args.tip, max_fee=args.max_fee)
-    raw = ar.mktx(ar.UNIVERSAL_ROUTER, "execute(bytes,bytes[],uint256)",
-                  [cmds, inputs, int(time.time()) + 1800], nonce, args.gas, fee_args)
+    params = [cmds, inputs, int(time.time()) + 1800]
+    gas_limit, estimate = args.gas, None
+    if args.gas == "estimate":
+        # What a wallet does: the public node's own estimate of the call, no limit chosen by hand.
+        data = ar.sh(["cast", "calldata", "execute(bytes,bytes[],uint256)", *map(str, params)])
+        estimate = int(ar.rpc("eth_estimateGas", [{"from": ar.WALLET, "to": ar.UNIVERSAL_ROUTER, "data": data}]), 16)
+        gas_limit = int(estimate * args.estimate_buffer)
+    else:
+        gas_limit = int(gas_limit)
+    raw = ar.mktx(ar.UNIVERSAL_ROUTER, "execute(bytes,bytes[],uint256)", params, nonce, gas_limit, fee_args)
     tx = ar.keccak(raw)
     direction = "USDC->WETH" if zero_for_one else "WETH->USDC"
     rec = {"tx": tx, "nonce": nonce, "direction": direction, "amount_in": amount_in, "min_out": min_out,
-           "v3_price": round(price, 4)}
+           "v3_price": round(price, 4), "gas_limit": gas_limit}
+    if estimate is not None:
+        rec["gas_estimate"] = estimate
     if args.dry_run:
         print(json.dumps(rec))
         return rec
-    need = args.gas * ar.to_wei(args.max_fee)
+    need = gas_limit * ar.to_wei(args.max_fee)
     have = int(ar.rpc("eth_getBalance", [ar.WALLET, "latest"]), 16)
     if have < need:  # a node refuses the transaction outright: gas limit times max fee must be covered
         raise ar.Fail(f"the wallet holds {have / 1e18:.6f} ETH, gas limit x max fee needs {need / 1e18:.6f}: "
-                      f"lower --max-fee or --gas")
+                      f"lower --max-fee" + ("" if estimate is not None else " or --gas"))
     sent_head = ar.head()
     accepted = False
     for url in BROADCAST:
@@ -179,9 +196,17 @@ def send_one(d, args, zero_for_one, amount_in, names, venues):
         if receipt:
             break
         if ar.nonce_of("latest") > nonce:
-            rec["outcome"] = "replaced"  # the keeper's bundle took this nonce
-            rec["waited"] = waited
-            return rec
+            # The nonce moved: ours, or the keeper's. Two nodes may disagree for a moment, so look for the
+            # receipt again before calling it replaced.
+            for _ in range(6):
+                time.sleep(3)
+                if ar.rpc("eth_getTransactionReceipt", [tx]):
+                    break
+            else:
+                rec["outcome"] = "replaced"  # the keeper's bundle took this nonce
+                rec["waited"] = waited
+                return rec
+            continue
         if h - sent_head > args.max_wait:
             rec["outcome"] = "not included"
             rec["waited"] = waited
@@ -192,6 +217,15 @@ def send_one(d, args, zero_for_one, amount_in, names, venues):
     rec["blocks_waited"] = len(waited)
     rec["waited"] = waited
     return analyze(rec, receipt, zero_for_one, amount_in, price, names, venues)
+
+
+_PATH = []
+
+
+def path_topic():
+    if not _PATH:
+        _PATH.append(ar.sh(["cast", "keccak", "PathFilled(bytes32,address,bool,uint256)"]))
+    return _PATH[0]
 
 
 def analyze(rec, receipt, zero_for_one, amount_in, price, names, venues):
@@ -213,6 +247,13 @@ def analyze(rec, receipt, zero_for_one, amount_in, price, names, venues):
         fair = amount_in / 1e6 / price * 1e18 if zero_for_one else amount_in / 1e18 * price * 1e6
         rec["out"] = got
         rec["vs_v3_bps"] = round((got - fair) / fair * 1e4, 1)
+    hook = ar.load()["AggregatorVaultHook"].lower()
+    for lg in receipt["logs"]:  # vault 2.1: which path filled, and the v3 quote it was held to
+        if lg["address"].lower() == hook and lg["topics"][0] == path_topic():
+            rec["path"] = "makers" if int(lg["data"][2:66], 16) else "v3"
+            rec["v3_quote"] = int(lg["data"][66:130], 16)
+            if rec["v3_quote"] and got:
+                rec["vs_v3_quote_bps"] = round((got - rec["v3_quote"]) / rec["v3_quote"] * 1e4, 2)
     rec.update({
         "outcome": "filled" if status == 1 else "reverted",
         "block": number, "builder": short(builder_of(block)), "fee_recipient": block["miner"].lower(),
@@ -248,7 +289,11 @@ def run(args):
     usdc_in, weth_in = ar.to_raw(args.usdc_in, 6), ar.to_raw(args.weth_in, 18)
     zero_for_one = args.start == "usdc"
     done = len(LOG.read_text().splitlines()) if LOG.exists() else 0
+    spent = 0.0
     for i in range(args.n):
+        if args.max_spend and spent >= args.max_spend:
+            print(f"stopping: this run spent {spent:.6f} ETH, the cap is {args.max_spend}")
+            break
         eth = int(ar.rpc("eth_getBalance", [ar.WALLET, "latest"]), 16)
         if eth < ar.to_raw(args.keep_eth, 18):
             print(f"stopping: the wallet holds {eth / 1e18:.5f} ETH, the keeper keeps {args.keep_eth}")
@@ -265,11 +310,12 @@ def run(args):
         rec["i"] = i + done
         if args.dry_run:
             return
+        spent += rec.get("cost_eth", 0)
         with LOG.open("a") as fh:
             fh.write(json.dumps(rec) + "\n")
         print(f"  #{i} {rec['outcome']:9s} {rec.get('builder', '-'):10s} block {rec.get('block', '-')} "
               f"idx {rec.get('index', '-')} waited {rec.get('blocks_waited', len(rec.get('waited', [])))} "
-              f"gas {rec.get('gas', '-')} makers before {rec.get('makers_before', '-')} "
+              f"gas {rec.get('gas', '-')} (estimate {rec.get('gas_estimate', '-')}) path {rec.get('path', '-')} makers before {rec.get('makers_before', '-')} "
               f"nearest update {rec.get('nearest_update_index', '-')} vs v3 {rec.get('vs_v3_bps', '-')} bps",
               flush=True)
         if rec["outcome"] == "filled" and not args.fixed:
@@ -314,10 +360,13 @@ def main():
     p.add_argument("--tol-bps", type=int, default=100, help="slack under Uniswap v3's price")
     p.add_argument("--tip", default="0.1gwei")
     p.add_argument("--max-fee", default="0.5gwei")
-    p.add_argument("--gas", type=int, default=6_000_000,
-                   help="gas limit; the block reference reverts a read with less than minReadGas (3.76M) left")
+    p.add_argument("--gas", default="estimate" if ar.TAG else "6000000",
+                   help="gas limit, or `estimate` for the public node's eth_estimateGas (default with LIVE_TAG); "
+                        "vault 2's block reference reverts a read with less than minReadGas (3.76M) left")
+    p.add_argument("--estimate-buffer", type=float, default=1.0, help="multiplier on the estimate, 1.0 as sent by a wallet")
     p.add_argument("--max-wait", type=int, default=40, help="blocks before the swap is cancelled")
     p.add_argument("--keep-eth", default="0.004", help="stop below this much ETH, for the keeper")
+    p.add_argument("--max-spend", type=float, default=0, help="ETH: stop after the swap that takes this run past it")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(f=run)
     p = sub.add_parser("report")

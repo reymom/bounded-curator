@@ -17,6 +17,10 @@ for the next block, block after block, until one is included: a bundle whose tra
 included and costs nothing. The nonce is read again before every attempt, so it follows the live
 keeper's transactions from the same wallet.
 
+`LIVE_TAG=v21` targets vault 2.1: its records are script/live/aggregator_v21.json and
+public_swaps_v21.jsonl, its forge broadcast goes to broadcast-v21/, and `deploy` reuses the live
+PropAmmReference and BlockReference. Without the tag everything is vault 2's, as before.
+
 `LIVE_RPC` points reads and public transactions at another node (an anvil fork, for a rehearsal), and
 `--route local` hands the bundle's transactions to that node instead of Titan's builder.
 """
@@ -37,13 +41,28 @@ KEYSTORE = str(HOME / ".foundry" / "keystores" / "uhi11-hookathon")
 PASSWORD_FILE = str(HOME / ".config" / "uhi11-hookathon" / "keystore.pass")
 SIGN = ["--keystore", KEYSTORE, "--password-file", PASSWORD_FILE]
 WALLET = "0x8dB6f549d141271e8c328836863ED4f94C34Ce9F"
+# A rehearsal on an anvil fork signs with an anvil account instead: LIVE_PRIVATE_KEY (a throwaway key
+# from anvil's own list) replaces the keystore, and the wallet is the address of that key.
+if os.environ.get("LIVE_PRIVATE_KEY"):
+    SIGN = ["--private-key", os.environ["LIVE_PRIVATE_KEY"]]
+    WALLET = subprocess.run(["cast", "wallet", "address", "--private-key", os.environ["LIVE_PRIVATE_KEY"]],
+                            capture_output=True, text=True, check=True).stdout.strip()
 
+TAG = os.environ.get("LIVE_TAG", "")  # "" is vault 2, "v21" is vault 2.1
+SUFFIX = f"_{TAG}" if TAG else ""
+LOCAL = "LIVE_RPC" in os.environ  # a rehearsal: no other node is read or written
 RPC = os.environ.get("LIVE_RPC", "https://ethereum-rpc.publicnode.com")
 ARCHIVE_RPC = os.environ.get("ARCHIVE_RPC", os.environ.get("MAINNET_RPC_URL", "https://eth.drpc.org"))
 TITAN_RPC = "https://rpc.titanbuilder.xyz"
 TITAN_DATA = "https://eu.data.titanbuilder.xyz/data"
 CHAIN_ID = os.environ.get("LIVE_CHAIN_ID", "1")
-OUT_FILE = pathlib.Path(os.environ.get("LIVE_DIR", str(ROOT / "script" / "live"))) / "aggregator.json"
+LIVE_DIR = pathlib.Path(os.environ.get("LIVE_DIR", str(ROOT / "script" / "live")))
+OUT_FILE = LIVE_DIR / f"aggregator{SUFFIX}.json"
+# forge's broadcast records: vault 2's are in broadcast/, a tagged deployment's in broadcast-<tag>/.
+BROADCAST_DIR = pathlib.Path(os.environ.get("LIVE_BROADCAST_DIR", str(ROOT / (f"broadcast-{TAG}" if TAG else "broadcast"))))
+# What the deploy of vault 2.1 reuses: the live shared contracts.
+TAG_DEPLOY_ENV = {"v21": {"REFERENCE": "0xF7372E7D53711f837579a5a917a7E7cB33bF3195",
+                          "BLOCK_REFERENCE": "0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024"}}
 
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
@@ -63,6 +82,7 @@ T_SWAP = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f"
 T_DONATE = "0x29ef05caaff9404b7cb6d1c0e9bbae9eaa7ab2541feba1a9c4248594c08156cb"
 T_READING = "0x2a5d68656c94060ee8d453b738f6c749ba34317698ab5225b68f5e13ecb15e7f"
 T_HOOKSWAP = "0x6150bb53cd76c5702d6074239fc7b6c2a5495d339eb122fdc06252f3efdbbc1b"
+T_PATHFILLED = None  # keccak256("PathFilled(bytes32,address,bool,uint256)"), computed on first use
 T_RECENTERED = None  # filled in by event_topic() on first use
 
 REGISTRY = "0xda7afeed021eafc1c1af9c362de477dad0396b81"
@@ -190,13 +210,14 @@ def usdc_per_weth(sqrt_price_x96):
 
 def deploy(args):
     """`runAggregator()` with the wallet as sender. Without --broadcast it only simulates."""
-    env = {"DEPLOY_MAINNET": "true"}
+    env = {"DEPLOY_MAINNET": "true", "FOUNDRY_BROADCAST": str(BROADCAST_DIR), **TAG_DEPLOY_ENV.get(TAG, {})}
     for kv in args.env:
         k, _, v = kv.partition("=")
         env[k] = v
     cmd = ["forge", "script", "script/Deploy.s.sol", "--sig", "runAggregator()", "--rpc-url", RPC, *SIGN,
            "--sender", WALLET, "--priority-gas-price", args.tip, "--with-gas-price", args.max_fee]
     if args.broadcast:
+        wait_for_base_fee(args.max_base_fee)
         cmd.append("--broadcast")
     print("env:", {k: v for k, v in env.items()})
     print(sh(cmd, env=env))
@@ -204,16 +225,38 @@ def deploy(args):
         deployment(args)
 
 
+def wait_for_base_fee(limit):
+    """Block until the latest block's base fee is at most `limit`: the deploy is 13M gas, too much to send dear."""
+    while True:
+        base_fee = int(rpc("eth_getBlockByNumber", ["latest", False])["baseFeePerGas"], 16)
+        if base_fee <= to_wei(limit):
+            print(f"base fee {base_fee / 1e9:.3f} gwei, at most {limit}: deploying", flush=True)
+            return
+        print(f"base fee {base_fee / 1e9:.3f} gwei is above {limit}: waiting", flush=True)
+        time.sleep(12)
+
+
+def v3_config(hook):
+    """The Uniswap v3 side the vault was deployed with, from `v3Config()`: pool, edgeBps, premiumGas,
+    swapGasReserve. Vault 2 has none: an empty dict."""
+    try:
+        word = num(cast_call(hook, "v3Config()(uint256)"))
+    except Fail:
+        return {}
+    return {"v3Pool": "0x" + format(word & (1 << 160) - 1, "040x"), "edgeBps": (word >> 160) & 0xFFFF,
+            "premiumGas": (word >> 176) & 0xFFFFFF, "swapGasReserve": (word >> 200) & 0xFFFFFF}
+
+
 def deployment(_):
     """The addresses and the pool key, from the runAggregator broadcast file."""
-    path = ROOT / "broadcast" / "Deploy.s.sol" / CHAIN_ID / "runAggregator-latest.json"
+    path = BROADCAST_DIR / "Deploy.s.sol" / CHAIN_ID / "runAggregator-latest.json"
     b = json.loads(path.read_text())
     ret = b.get("returns", {})
     if not ret:
         raise Fail(f"no `returns` in {path}")
     value = lambda v: v["value"] if isinstance(v, dict) else v
     block_ref, hook = value(ret["blockReference"]), value(ret["hook"])
-    d = {"BlockReference": block_ref, "AggregatorVaultHook": hook, "broadcastFile": str(path.relative_to(ROOT)),
+    d = {"BlockReference": block_ref, "AggregatorVaultHook": hook, "broadcastFile": str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path),
          "transactions": [{"name": t.get("contractName"), "function": t.get("function"), "hash": t["hash"]}
                           for t in b["transactions"]]}
     # What the broadcast gives is the two addresses; the key's other fields are the script's, checked on chain.
@@ -230,6 +273,7 @@ def deployment(_):
     d["minWakeQuote"] = num(cast_call(block_ref, "minWakeQuote()(uint256)"))
     d["minReadGas"] = num(cast_call(block_ref, "minReadGas()(uint256)"))
     d["aggregation"] = num(cast_call(hook, "aggregation()(uint256)"))
+    d["v3Config"] = v3_config(hook)
     OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     OUT_FILE.write_text(json.dumps(d, indent=2) + "\n")
     print(json.dumps({k: v for k, v in d.items() if k != "transactions"}, indent=2))
@@ -259,6 +303,7 @@ def info(args):
         "wallet_weth": balance_of(WETH) / 1e18, "wallet_usdc": balance_of(USDC) / 1e6,
         "nonce_latest": nonce_of("latest"), "nonce_pending": nonce_of("pending"),
         "head": head(),
+        "v3Config": v3_config(hook),
     }, indent=2))
     # Is a recentre due? The reference's reading is not known until the block, so Uniswap v3's price stands in.
     ref = v3_sqrt()
@@ -319,7 +364,7 @@ def plan_deposit(d, usdc_budget, weth_budget, slack_bps):
             "in_range": lower <= tick < upper, "supply": supply}
 
 
-def approvals(d, args, vault=True, block_ref=False, permit=False, weth_in=0):
+def approvals(d, args, vault=True, block_ref=False, permit=False, weth_in=0, permit_usdc=False):
     """The one-off approvals, only the missing ones. Public transactions."""
     hook = d["AggregatorVaultHook"]
     args = argparse.Namespace(tip="0.05gwei", max_fee=args.max_fee, dry_run=args.dry_run)  # public transactions
@@ -334,18 +379,22 @@ def approvals(d, args, vault=True, block_ref=False, permit=False, weth_in=0):
         todo += [(WETH, d["BlockReference"])]
     if permit:
         todo += [(WETH, PERMIT2)]
+    if permit_usdc:
+        todo += [(USDC, PERMIT2)]
     for token, spender in todo:
         if allowance(token, spender) < 2**200:
             print(f"approve {'USDC' if token == USDC else 'WETH'} -> {VENUE_NAMES.get(spender.lower(), spender)}")
             if not args.dry_run:
                 send_tx(token, "approve(address,uint256)", spender, MAX, args=args)
-    if permit:
+    for on, token, need in ((permit, WETH, max(weth_in, 1)), (permit_usdc, USDC, 1)):
+        if not on:
+            continue
         have, expiry, _ = (num(x) for x in cast_call(PERMIT2, "allowance(address,address,address)(uint160,uint48,uint48)",
-                                                    WALLET, WETH, UNIVERSAL_ROUTER))
-        if have < max(weth_in, 1) or expiry < time.time() + 86400:
-            print("approve Permit2 -> Universal Router for WETH (7 days)")
+                                                    WALLET, token, UNIVERSAL_ROUTER))
+        if have < need or expiry < time.time() + 86400:
+            print(f"approve Permit2 -> Universal Router for {'USDC' if token == USDC else 'WETH'} (7 days)")
             if not args.dry_run:
-                send_tx(PERMIT2, "approve(address,address,uint160,uint48)", WETH, UNIVERSAL_ROUTER, MAX160,
+                send_tx(PERMIT2, "approve(address,address,uint160,uint48)", token, UNIVERSAL_ROUTER, MAX160,
                         int(time.time()) + 7 * 86400, args=args)
 
 
@@ -353,7 +402,8 @@ def approve(args):
     """Every approval the run needs, the missing ones only: the vault (deposit), the block reference (the
     wallet's own wake) and Permit2 with the Universal Router (the swap). Public transactions, before the bundles."""
     d = load()
-    approvals(d, args, vault=True, block_ref=True, permit=True, weth_in=to_raw(args.weth_in, 18))
+    approvals(d, args, vault=True, block_ref=True, permit=True, weth_in=to_raw(args.weth_in, 18),
+              permit_usdc=bool(TAG))
 
 
 def deposit(args):
@@ -675,12 +725,12 @@ def verify(args):
     swaps = [lg for lg in logs if lg["address"].lower() == POOL_MANAGER.lower() and lg["topics"][0] == T_SWAP
              and lg["topics"][1].lower() == d["poolId"].lower()]
     if not swaps:
-        print("  none: the PoolManager's swap did not run, all of it went to the makers")
+        print("  none: the PoolManager's swap did not run, all of it went to the hook's own path")
     for lg in swaps:
         dd = lg["data"][2:]
         a0, a1 = signed(word(dd, 0)), signed(word(dd, 1))
         if a0 == 0 and a1 == 0:
-            print("  the PoolManager's swap traded nothing: all of the input went to the makers")
+            print("  the PoolManager's swap traded nothing: all of the input went to the hook's own path (makers or Uniswap v3, see below)")
         else:
             print(f"  swapper's delta {a0 / 1e6:+.6f} USDC, {a1 / 1e18:+.8f} WETH; pool price after "
                   f"{usdc_per_weth(int(word(dd, 2), 16)):.2f} USDC/WETH")
@@ -696,24 +746,49 @@ def verify(args):
     for lg in hook_swaps:
         dd = lg["data"][2:]
         a0, a1 = signed(word(dd, 0)), signed(word(dd, 1))
-        print(f"  HookSwap: the makers' part, {a0 / 1e6:+.6f} USDC and {a1 / 1e18:+.8f} WETH on the pool's side, "
+        print(f"  HookSwap: the part the hook filled itself (makers or Uniswap v3), {a0 / 1e6:+.6f} USDC and {a1 / 1e18:+.8f} WETH on the pool's side, "
               f"depositors' share {int(word(dd, 2), 16) / 100:.0f} bps")
 
-    weth_in = out_usdc = 0
+    # What the swapper paid and received, in whichever direction.
+    paid = {WETH.lower(): 0, USDC.lower(): 0}
+    got = {WETH.lower(): 0, USDC.lower(): 0}
     for lg in logs:
-        if lg["topics"][0] == T_TRANSFER and len(lg["topics"]) == 3:
+        if lg["topics"][0] == T_TRANSFER and len(lg["topics"]) == 3 and lg["address"].lower() in paid:
             frm, to = addr(lg["topics"][1][2:]).lower(), addr(lg["topics"][2][2:]).lower()
-            if lg["address"].lower() == WETH.lower() and frm == sender and to == POOL_MANAGER.lower():
-                weth_in += int(lg["data"], 16)
-            if lg["address"].lower() == USDC.lower() and to == sender:
-                out_usdc += int(lg["data"], 16)
-    print(f"\nswapper paid {weth_in / 1e18:.8f} WETH and received {out_usdc / 1e6:.6f} USDC "
-          f"({out_usdc / weth_in * 1e12 if weth_in else 0:.2f} USDC/WETH)")
+            if frm == sender and to == POOL_MANAGER.lower():
+                paid[lg["address"].lower()] += int(lg["data"], 16)
+            if to == sender:
+                got[lg["address"].lower()] += int(lg["data"], 16)
+    t_in = WETH.lower() if paid[WETH.lower()] else USDC.lower()
+    t_out = USDC.lower() if t_in == WETH.lower() else WETH.lower()
+    unit = lambda t, a: f"{a / 1e18:.8f} WETH" if t == WETH.lower() else f"{a / 1e6:.6f} USDC"
+    out = got[t_out]
+    print(f"\nswapper paid {unit(t_in, paid[t_in])} and received {unit(t_out, out)}")
     print(f"gas {gas}, effective price {price / 1e9:.4f} gwei, cost {gas * price / 1e18:.8f} ETH")
-    if weth_in:
+
+    print("\npath (PathFilled of the vault, vault 2.1):")
+    global T_PATHFILLED
+    T_PATHFILLED = T_PATHFILLED or sh(["cast", "keccak", "PathFilled(bytes32,address,bool,uint256)"])
+    filled = [lg for lg in logs if lg["address"].lower() == hook and lg["topics"][0] == T_PATHFILLED]
+    for lg in filled:
+        fresh = int(word(lg["data"][2:], 0), 16) == 1
+        quote = int(word(lg["data"][2:], 1), 16)
+        print(f"  filled by {'the makers (a fresh reading of the block)' if fresh else 'Uniswap v3 (no fresh reading)'}")
+        print(f"  v3 quote for the whole input {unit(t_out, quote)}; swapper received {unit(t_out, out)} "
+              f"({(out - quote) / quote * 1e4:+.2f} bps against it)" if quote else "  v3 quote 0")
+        if fresh:
+            print(f"  the makers' updates placed before the transaction are listed above "
+                  f"({sum(1 for n in named if n in updated)} of {len(named)})")
+        else:
+            print(f"  makers' updates before it: {sum(1 for n in named if n in updated)} of {len(named)} "
+                  f"(the swap did not need them)")
+    if not filled:
+        print("  no PathFilled event: not a vault 2.1 swap, or it reverted")
+
+    if t_in == WETH.lower() and not LOCAL:
         for blk in (number - 1, number):
-            q = hookless_quote(weth_in, blk)
-            line = "  ".join(f"{k} {v / 1e6:.6f} USDC ({(out_usdc - v) / v * 1e4:+.1f} bps ours vs it)"
+            q = hookless_quote(paid[t_in], blk)
+            line = "  ".join(f"{k} {v / 1e6:.6f} USDC ({(out - v) / v * 1e4:+.1f} bps ours vs it)"
                              if isinstance(v, int) else f"{k} {v}" for k, v in q.items())
             print(f"Uniswap hookless 0.05% on the state after block {blk}: {line}")
 
@@ -743,6 +818,7 @@ def main():
     p = sub.add_parser("deploy")
     common(p)
     p.add_argument("--broadcast", action="store_true")
+    p.add_argument("--max-base-fee", default="0.3gwei", help="with --broadcast, wait until the base fee is at most this")
     p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="a Deploy.s.sol parameter")
     p.set_defaults(f=deploy)
     p = sub.add_parser("deployment")
