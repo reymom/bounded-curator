@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""FlashProbe: a $1k-$3k round trip through the vault 2.1 hook inside one PoolManager.unlock, sent as a Titan bundle.
+
+    python3 script/probe/send_flash_probe.py deploy [--broadcast]
+    python3 script/probe/send_flash_probe.py fund --probe 0x... --token usdc|weth --amount 2 [--broadcast]
+    python3 script/probe/send_flash_probe.py run --probe 0x... --size-usd 1000 --dir weth-in|usdc-in --max-loss-usd 2
+    python3 script/probe/send_flash_probe.py verify <tx hash>
+    python3 script/probe/send_flash_probe.py sweep --probe 0x... [--broadcast]
+
+`deploy`, `fund` and `sweep` print the command they would run and run it only with `--broadcast`. `run` offers one
+signed transaction to Titan's builder as `eth_sendBundle` for the next block, block after block, until it is
+included or `--max-blocks` pass. The transaction reverts unless the vault's makers fill the first leg (it must pay
+more than Uniswap v3 would) and the round trip costs at most `--max-loss-usd`; a bundle holding a transaction that
+reverts is not included, so waiting and a stale block cost nothing. Only gas is paid, and only on inclusion.
+
+The wallet is the project keystore, opened by `cast` and `forge` with the password file; the key is never read here.
+For a rehearsal on an anvil fork set LIVE_RPC (the fork) and LIVE_PRIVATE_KEY (an anvil key): nothing else is
+read or written, `run` then sends one transaction to that node instead of a bundle, and `apply-fixture` replays
+Titan's overrides on it. Never set either on the real run.
+"""
+import argparse
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+import requests
+
+HOME = pathlib.Path.home()
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+if os.environ.get("LIVE_PRIVATE_KEY"):
+    SIGN = ["--private-key", os.environ["LIVE_PRIVATE_KEY"]]
+else:
+    SIGN = ["--keystore", str(HOME / ".foundry" / "keystores" / "uhi11-hookathon"),
+            "--password-file", str(HOME / ".config" / "uhi11-hookathon" / "keystore.pass")]
+LOCAL = "LIVE_RPC" in os.environ
+RPC = os.environ.get("LIVE_RPC", "https://ethereum-rpc.publicnode.com")
+TITAN_RPC = "https://rpc.titanbuilder.xyz"
+
+HOOK = "0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888"
+V3_POOL = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
+USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+FLASH_EVENT = "FlashProbed(bool,uint256,uint256,uint256,uint256,uint256)"
+PATH_EVENT = "PathFilled(bytes32,address,bool,uint256)"
+GAS_LIMIT = 8_000_000  # the hook leaves 5.8M for the makers' path; only gas used is paid
+
+
+class Fail(Exception):
+    pass
+
+
+def sh(args):
+    out = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    if out.returncode != 0:
+        # The command line holds paths only (or an anvil key), never the keystore's key or its password.
+        raise Fail(f"command failed: {' '.join(args[:4])}\n{out.stderr[-2000:]}")
+    return out.stdout.strip()
+
+
+def rpc(method, params, url=None):
+    r = requests.post(url or RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=30).json()
+    if "error" in r:
+        raise Fail(f"{method}: {r['error']}")
+    return r["result"]
+
+
+def keccak_text(text):
+    return sh(["cast", "keccak", text])
+
+
+def head():
+    return int(rpc("eth_blockNumber", []), 16)
+
+
+def to_wei(s):
+    """'0.25gwei' or an integer wei string to wei."""
+    s = str(s).strip().lower()
+    if s.endswith("gwei"):
+        return int(round(float(s[:-4]) * 1e9))
+    return int(s)
+
+
+def call(to, sig, *args):
+    return sh(["cast", "call", to, sig, *map(str, args), "--rpc-url", RPC]).split()[0]
+
+
+def wallet():
+    return sh(["cast", "wallet", "address", *SIGN])
+
+
+def eth_usd():
+    """USD per ETH from Uniswap v3's spot (token0 USDC, token1 WETH): USDC raw per WETH wei is 2^192 / sqrtP^2."""
+    slot0 = rpc("eth_call", [{"to": V3_POOL, "data": "0x3850c7bd"}, "latest"])
+    sqrt_p = int(slot0[2:66], 16)
+    return (1 << 192) * 1e18 / (sqrt_p * sqrt_p) / 1e6
+
+
+def units(usd, token):
+    """Raw units of `token` worth `usd` dollars at v3's spot."""
+    if token == USDC:
+        return int(usd * 1e6)
+    return int(usd / eth_usd() * 1e18)
+
+
+def fees(args):
+    return ["--priority-gas-price", args.tip, "--gas-price", args.max_fee]
+
+
+def deploy(args):
+    cmd = ["forge", "create", "script/probe/FlashProbe.sol:FlashProbe", "--rpc-url", RPC, "--broadcast", *SIGN,
+           *fees(args), "--constructor-args", HOOK]
+    cmd_print = [c if c not in SIGN or c.startswith("--") else "<keystore-or-key>" for c in cmd]
+    print("forge create FlashProbe, constructor arg: the vault 2.1 hook", HOOK)
+    print("  " + " ".join(cmd_print))
+    if args.broadcast:
+        print(sh(cmd))
+
+
+def fund(args):
+    token = USDC if args.token == "usdc" else WETH
+    amount = int(float(args.amount) * (1e6 if args.token == "usdc" else 1e18))
+    steps = []
+    if args.token == "weth":
+        steps.append(["cast", "send", WETH, "deposit()", "--value", str(amount)])
+    steps.append(["cast", "send", token, "transfer(address,uint256)", args.probe, str(amount)])
+    for s in steps:
+        full = s + ["--rpc-url", RPC, *SIGN, *fees(args)]
+        print("  " + " ".join(s) + " --rpc-url ... --keystore ... --password-file ... " + " ".join(fees(args)))
+        if args.broadcast:
+            sh(full)
+    if args.broadcast:
+        print("probe balance:", call(token, "balanceOf(address)(uint256)", args.probe))
+
+
+def sweep(args):
+    for token in (USDC, WETH):
+        cmd = ["cast", "send", args.probe, "sweep(address)", token, "--rpc-url", RPC, *SIGN, *fees(args)]
+        print(f"  cast send {args.probe} 'sweep(address)' {token} --rpc-url ... --keystore ... {' '.join(fees(args))}")
+        if args.broadcast:
+            sh(cmd)
+
+
+def apply_fixture(args):
+    """Rehearsal only: replay Titan's state overrides on the anvil fork and set the next block's time."""
+    if not LOCAL:
+        raise Fail("apply-fixture works on a local anvil fork only: set LIVE_RPC")
+    f = json.load(open(args.fixture))
+    if f["fullStateAccounts"]:
+        raise Fail("fixture has full-state overrides")
+    h = head()
+    if h != f["forkBlock"]:
+        print(f"warning: the fork is at block {h}, the fixture's parent block is {f['forkBlock']}", file=sys.stderr)
+    s = f["storage"]
+    for a, k, v in zip(s["accounts"], s["slots"], s["values"]):
+        rpc("anvil_setStorageAt", [a, "0x" + k[2:].rjust(64, "0"), "0x" + v[2:].rjust(64, "0")])
+    for a, v in zip(f["balances"]["accounts"], f["balances"]["values"]):
+        rpc("anvil_setBalance", [a, hex(int(v))])
+    for a, v in zip(f["nonces"]["accounts"], f["nonces"]["values"]):
+        rpc("anvil_setNonce", [a, hex(int(v))])
+    for a, v in zip(f["code"]["accounts"], f["code"]["values"]):
+        rpc("anvil_setCode", [a, v])
+    rpc("evm_setNextBlockTimestamp", [f["targetTime"]])
+    print(f"overrides applied: {len(s['slots'])} slots; the next block is {f['targetBlock']} at {f['targetTime']}")
+
+
+# ---------------------------------------------------------------- run
+
+def run(args):
+    if args.dir == "usdc-in":
+        zero_for_one, token_a = "true", USDC
+    else:
+        zero_for_one, token_a = "false", WETH
+    amount_in = units(args.size_usd, token_a)
+    max_loss = units(args.max_loss_usd, token_a)
+    me = wallet()
+    balance_a = int(call(token_a, "balanceOf(address)(uint256)", args.probe))
+    eth = int(rpc("eth_getBalance", [me, "latest"]), 16)
+    need_eth = GAS_LIMIT * to_wei(args.max_fee)
+    print(f"{args.dir}: {amount_in} raw in (about ${args.size_usd}), max loss {max_loss} raw (${args.max_loss_usd}), "
+          f"probe holds {balance_a} raw of token A, ETH/USD {eth_usd():.2f}")
+    if balance_a < max_loss:
+        print("warning: the probe holds less of token A than max loss; the shortfall is paid from that balance, "
+              "so a run with a larger loss than the balance reverts (and costs nothing)")
+    if eth < need_eth:
+        raise Fail(f"the wallet holds {eth / 1e18:.6f} ETH, the gas limit at the max fee needs {need_eth / 1e18:.6f}")
+    calldata_args = ["run(bool,uint256,uint256)", zero_for_one, str(amount_in), str(max_loss)]
+    sel = rpc("eth_getBlockByNumber", ["latest", False])
+    print(f"head {int(sel['number'], 16)}, base fee {int(sel['baseFeePerGas'], 16) / 1e9:.3f} gwei, "
+          f"max fee {to_wei(args.max_fee) / 1e9:.3f}, tip {to_wei(args.tip) / 1e9:.3f}")
+
+    for attempt in range(args.max_blocks):
+        h = head()
+        base_fee = int(rpc("eth_getBlockByNumber", ["latest", False])["baseFeePerGas"], 16)
+        if base_fee + to_wei(args.tip) > to_wei(args.max_fee):
+            # A transaction whose max fee is under the next block's base fee cannot be included: wait, do not raise.
+            if attempt % 10 == 0:
+                print(f"base fee {base_fee / 1e9:.3f} + tip is above the max fee {args.max_fee}: waiting", flush=True)
+            time.sleep(1 if LOCAL else 4)
+            if LOCAL:
+                raise Fail("base fee above the max fee on the rehearsal node")
+            continue
+        nonce = int(rpc("eth_getTransactionCount", [me, "latest"]), 16)
+        raw = sh(["cast", "mktx", args.probe, *calldata_args, "--rpc-url", RPC, *SIGN, "--gas-limit", str(GAS_LIMIT),
+                  "--nonce", str(nonce), *fees(args)])
+        tx = keccak_hex(raw)
+        target = h + 1
+        if args.dry_run:
+            print(json.dumps({"target": target, "nonce": nonce, "tx": tx, "raw": raw[:80] + "..."}, indent=1))
+            return
+        if LOCAL:
+            return run_local(raw, tx, args)
+        try:
+            rpc("eth_sendBundle", [{"txs": [raw], "blockNumber": hex(target)}], url=TITAN_RPC)
+        except Fail as e:
+            print(f"bundle for {target} not accepted: {e}", file=sys.stderr)
+        while head() < target:
+            time.sleep(1)
+        time.sleep(3)
+        r = rpc("eth_getTransactionReceipt", [tx])
+        if r:
+            print_inclusion(tx, r, attempt)
+            return tx
+        if attempt % 10 == 0:
+            print(f"attempt {attempt}: not in block {target}", flush=True)
+    raise Fail("not included within the block limit")
+
+
+def keccak_hex(raw):
+    return sh(["cast", "keccak", raw])
+
+
+def print_inclusion(tx, r, attempt):
+    print(json.dumps({"tx": tx, "block": int(r["blockNumber"], 16), "index": int(r["transactionIndex"], 16),
+                      "status": int(r["status"], 16), "gas_used": int(r["gasUsed"], 16),
+                      "effective_gas_price": int(r["effectiveGasPrice"], 16), "attempt": attempt}))
+    print(f"verify: python3 script/probe/send_flash_probe.py verify {tx}")
+
+
+def run_local(raw, tx, args):
+    """Rehearsal: what a bundle does, on an anvil fork. A transaction that reverts is undone, as if not included."""
+    snap = rpc("evm_snapshot", [])
+    rpc("evm_setAutomine", [False])
+    try:
+        sent = rpc("eth_sendRawTransaction", [raw])
+        rpc("evm_mine", [])
+        r = rpc("eth_getTransactionReceipt", [sent])
+    finally:
+        rpc("evm_setAutomine", [True])
+    if r is None or int(r["status"], 16) != 1:
+        rpc("evm_revert", [snap])
+        print("the transaction reverts on this state: a bundle holding it would not be included, nothing paid")
+        return None
+    print_inclusion(sent, r, 0)
+    return sent
+
+
+# ---------------------------------------------------------------- verify
+
+def load_unlock_verifier():
+    spec = importlib.util.spec_from_file_location("vup", ROOT / "script" / "probe" / "verify_unlock_probe.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def verify(args):
+    vu = load_unlock_verifier()
+    names = {a: n for n, a in vu.MAKERS}
+    names.update(vu.OTHERS)
+    for a, m in vu.titan_addresses().items():
+        names.setdefault(a, m)
+    receipt = rpc("eth_getTransactionReceipt", [args.tx])
+    if not receipt:
+        raise Fail("no receipt: the transaction is not mined")
+    block = rpc("eth_getBlockByNumber", [receipt["blockNumber"], True])
+    index = int(receipt["transactionIndex"], 16)
+    probe = receipt["to"].lower()
+    builder = bytes.fromhex(block["extraData"][2:]).decode("utf-8", "replace")
+    gas_used, price = int(receipt["gasUsed"], 16), int(receipt["effectiveGasPrice"], 16)
+    print(f"block {int(block['number'], 16)}  builder {builder!r}  probe tx at index {index} of "
+          f"{len(block['transactions'])}  status {int(receipt['status'], 16)}")
+    print(f"gas {gas_used}  price {price / 1e9:.4f} gwei  cost {gas_used * price / 1e18:.6f} ETH")
+
+    updated = {}
+    for t in block["transactions"][:index]:
+        i = int(t["transactionIndex"], 16)
+        to = (t.get("to") or "").lower()
+        targets = []
+        if to == vu.REGISTRY:
+            targets = vu.registry_targets(t["input"])
+        elif to in names and t["from"].lower() != probe:
+            targets = [to]
+        for tg in targets:
+            name = names.get(tg.lower(), tg.lower())
+            updated.setdefault(name, i)
+            print(f"  {i:4d} update  {name:10s} via {'registry' if to == vu.REGISTRY else 'direct'}  {t['hash']}")
+    print(f"  ({index} transactions before the probe's; makers updated before it: {len(updated)})")
+
+    flash_topic, path_topic = keccak_text(FLASH_EVENT), keccak_text(PATH_EVENT)
+    transfer_topic = keccak_text("Transfer(address,address,uint256)")
+    flash = next((lg for lg in receipt["logs"] if lg["topics"][0] == flash_topic and lg["address"].lower() == probe), None)
+    path = next((lg for lg in receipt["logs"] if lg["topics"][0] == path_topic and lg["address"].lower() == HOOK.lower()), None)
+    if not flash:
+        raise Fail("no FlashProbed event: the transaction did not complete the round trip")
+    d = flash["data"][2:]
+    zero_for_one = bool(int(vu.word(d, 0), 16))
+    amount_in, quote, first_out, back, shortfall = (int(vu.word(d, i), 16) for i in range(1, 6))
+    if path:
+        fresh = bool(int(path["data"][2:66], 16))
+        print(f"\nPathFilled (the hook): {'makers' if fresh else 'v3'}  v3Quote {int(path['data'][66:130], 16)}")
+    else:
+        print("\nno PathFilled from the hook in the receipt")
+    out_dec, a_dec = (18, 6) if zero_for_one else (6, 18)
+    print(f"direction {'usdc-in' if zero_for_one else 'weth-in'}  amount in {amount_in / 10 ** a_dec}"
+          f" ({'USDC' if zero_for_one else 'WETH'})")
+    print(f"first leg out {first_out / 10 ** out_dec}  v3 quote {quote / 10 ** out_dec}  "
+          f"vs the v3 quote {(first_out - quote) / quote * 1e4:+.2f} bps")
+    print(f"back on v3 {back / 10 ** a_dec}  round trip loss {shortfall / 10 ** a_dec} "
+          f"= {shortfall / amount_in * 1e4:.2f} bps of the amount")
+    touched = {}
+    for lg in receipt["logs"]:
+        if lg["topics"][0] == transfer_topic and len(lg["topics"]) == 3:
+            for t in (lg["topics"][1], lg["topics"][2]):
+                a = "0x" + t[-40:]
+                if a in names:
+                    touched[names[a]] = touched.get(names[a], 0) + 1
+    print("makers moving tokens in the transaction:", ", ".join(f"{k}" for k in touched) or "none")
+    print(f"updates landed before the transaction for {len(updated)} makers: {', '.join(updated) or 'none'}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def p(name, fn):
+        s = sub.add_parser(name)
+        s.set_defaults(fn=fn)
+        return s
+
+    def fee_args(s):
+        s.add_argument("--tip", default="0.05gwei")
+        s.add_argument("--max-fee", default="0.4gwei", help="refuse to send while base fee + tip is above this")
+
+    s = p("deploy", deploy)
+    fee_args(s)
+    s.add_argument("--broadcast", action="store_true")
+    s = p("fund", fund)
+    fee_args(s)
+    s.add_argument("--probe", required=True)
+    s.add_argument("--token", choices=["usdc", "weth"], required=True)
+    s.add_argument("--amount", required=True, help="in whole tokens")
+    s.add_argument("--broadcast", action="store_true")
+    s = p("sweep", sweep)
+    fee_args(s)
+    s.add_argument("--probe", required=True)
+    s.add_argument("--broadcast", action="store_true")
+    s = p("run", run)
+    fee_args(s)
+    s.add_argument("--probe", required=True)
+    s.add_argument("--size-usd", type=float, required=True)
+    s.add_argument("--dir", choices=["weth-in", "usdc-in"], required=True)
+    s.add_argument("--max-loss-usd", type=float, default=2.0)
+    s.add_argument("--max-blocks", type=int, default=300)
+    s.add_argument("--dry-run", action="store_true")
+    s = p("verify", verify)
+    s.add_argument("tx")
+    s = p("apply-fixture", apply_fixture)
+    s.add_argument("--fixture", required=True)
+    args = ap.parse_args()
+    try:
+        args.fn(args)
+    except Fail as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()
