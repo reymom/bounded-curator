@@ -30,7 +30,7 @@ export type Address = `0x${string}`
 // in the page URL overrides either, so one build can point at 2.1 later.
 export const VAULT_2_HOOK: Address = '0xE5cdD7431Cf1395AE287c2BE1876b76d14322888'
 // Placeholder: set to the 2.1 vault's address once it is deployed (all zeros means not deployed).
-export const VAULT_2_1_HOOK: Address = '0x0000000000000000000000000000000000000000'
+export const VAULT_2_1_HOOK: Address = '0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888'
 
 export const swapConfig = {
   titan: 'https://eu.data.titanbuilder.xyz/data',
