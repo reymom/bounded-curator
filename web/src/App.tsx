@@ -8,6 +8,7 @@ import { LeashSection } from './components/LeashSection'
 import { Replay } from './components/Replay'
 import { TradesSection } from './components/TradesSection'
 import { Console } from './components/Console'
+import { SwapPage } from './components/SwapPage'
 import { Footer } from './components/Footer'
 import { blockTime } from './lib/format'
 
@@ -53,6 +54,7 @@ export default function App() {
         {route === 'oct-29' && <Replay showcase={data.showcase} />}
         {route === 'trades' && <TradesSection trades={data.trades} vault={data.vault} showcase={data.showcase} counters={data.counters} ready={ready} />}
         {route === 'try' && <Console vault={data.vault} venues={data.venues} latestBlock={data.latestBlock} />}
+        {route === 'swap' && <SwapPage />}
       </main>
       <Footer counters={data.counters} />
     </div>

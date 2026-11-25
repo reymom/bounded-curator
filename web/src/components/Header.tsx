@@ -9,6 +9,7 @@ const NAV: Array<[Route, string]> = [
   ['oct-29', '29 October'],
   ['trades', 'Trades'],
   ['try', 'Try it'],
+  ['swap', 'Swap'],
 ]
 
 export function Header({ route, latestBlock, theme, onToggle }: { route: Route; latestBlock: bigint; theme: string; onToggle: () => void }) {
