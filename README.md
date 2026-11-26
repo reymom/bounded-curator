@@ -2,7 +2,7 @@
 
 Bounded Curator is a Uniswap v4 pool whose hook is also its vault, built so that swaps on the pool reach the propAMM makers of Ethereum. A maker's price exists on-chain only when a block builder places the maker's quote update in front of a transaction that trades with that maker, and the hook's own dust sale in `beforeSwap` is that trade. So an ordinary Universal Router swap, with standard calldata and the gas estimate of the wallet, gets the makers' fresh price in blocks built by Titan, Quasar and BuilderNet, and Uniswap's own price everywhere else. Uniswap's aggregator hooks cover many venues but not propAMMs, for exactly this reason: a hook that only reads a maker in a block where nobody has traded with it finds a refusal. UHI11 Hookathon, project HK-UHI11-1277.
 
-## How a swap works in vault 2.1
+## How it works
 
 Vault 2.1 takes exact-input swaps (exact output reverts). In `beforeSwap` it first quotes the whole input on Uniswap v3's USDC/WETH 0.05% pool and, for the pairs that have one, on a hookless v4 pool, and the better of the two is the baseline. An economic gate follows: the maker path is tried only if the swap is large enough to cover the attempt at the gas price of this transaction, `notional * EDGE_BPS / 10,000 >= PREMIUM_GAS * tx.gasprice`, with `EDGE_BPS` 4 and `PREMIUM_GAS` 1,300,000 in production. When the gate says yes, the hook also requires a gas reserve. The maker path then runs in a call the hook makes to itself, which sells dust to each maker of the price reference, reads the reference of the block and fills with the best maker, and reverts unless the total output beats the baseline quote. The revert undoes the dust sales and every leg, and the whole input goes to the baseline venue, which is also what happens when the gate says no or when the builder did not place the updates. The vault's own liquidity, a position that recenters on the reference, trades only against a reading formed in the same block, and its depositors receive `s` = 1 bp of what the makers pay.
 
@@ -18,7 +18,7 @@ Universal Router swap (exact input)
     undone  ->  whole input on the baseline venue
 ```
 
-## Measured on mainnet
+## Mainnet
 
 The first tests used vault 2, the same hook without the baseline: it fills from the makers or reverts with `NoFreshPrice`. They were public-mempool swaps of about $1 through the Universal Router. The first seven were sent with a gas limit of 3M, which was my mistake: the block reference needs 3,755,555 gas left to read, so with that limit a swap reverts even when the makers are fresh, and a builder has no reason to place updates for it. At a limit of 6M, 12 swaps were included and 10 filled, each with the El Zorro, Kipseli and Tempest updates directly before it: Titan 2 of 2, Quasar 6 of 6, BuilderNet 2 of 2 and Eureka 0 of 2 (reverted, about 650k gas each). Against v3's mid at the moment of sending, the ten fills have a median of -2.45 bps, in a range of -21.4 to +5.0, and v3 itself charges 5 bps of fee. All of these were public mempool.
 
@@ -58,7 +58,7 @@ The two swaps that took v3 are the fallback at work: the builder placed two upda
 
 In the $10,000 swap, the updates of four makers sit at positions 14 to 17 of the block, directly before the swap at 18. At the parent block, v3 0.05% was the best of Uniswap's three pools for that input (v3 0.01% paid 5.924251 WETH and v4's hookless pool 5.912702), so the makers' path beat the best Uniswap price by 9.48 bps, about $9.47 at 1,684.70 USD/ETH. At that block's gas price of 0.097 gwei, the attempt's extra gas over a direct v3 swap, about 1.5M, cost about $0.25 (inferred from the measured gas).
 
-## Size, after gas, across real block states
+## Scorecard
 
 Nothing in this section is a mainnet receipt: each number is measured on a fork or simulated with Titan's state. The scorecard takes the state overrides that Titan expects for the block it is building, forks mainnet at the parent block, applies them, and runs the same swap through the deployed vault 2.1 bytecode and through Uniswap v3 0.05%, v3 0.01% and v4's hookless native ETH/USDC pool, all via the Universal Router, with the gas of each route counted cold.
 
@@ -88,13 +88,13 @@ For the other pairs, both sources are before gas and after fees. The simulated c
 
 The last figure is a counterfactual. In the 12 hours of the same night (blocks 26,493,610 to 26,497,172), Uniswap's three ETH/USDC pools took 11,940 swaps, $34.8M. For each swap of up to $50,000 I took the nearest 5-minute simulated edge against Uniswap's best pool, the gate at that block's base fee plus 0.05 gwei, and a probability of 0.745 that the swap lands with the makers' updates, the share of blocks built by Titan, Quasar and BuilderNet in that window (2,653 of 3,563). A router that sent a swap through the hook only when its expected value was positive would have given the swappers about $7,412 more on $14.2M of routed volume, 5.2 bps, three quarters of it in swaps of $10,000 to $50,000. The same model gives $5,281 at 1 gwei and $1,316 at 5 gwei. It is an upper bound: the edge is sampled, the probability is a share of blocks and not a measured inclusion rate per swap, and the replay does not check that the makers' depth absorbs the flow. The 91 swaps above $50,000 ($11.8M) are left out.
 
-## What it does not do
+## Limits
 
 Gas is the first limit. A fill on mainnet used 1.56M to 1.68M gas and a fallback 0.9M to 1.3M, against roughly 150k for a v3 swap, so at 0.34 gwei the attempt costs about $0.85 more than v3, and the maker improvement pays for it from about $2,000 to $3,000 of input (inferred from the measured gas, not measured as a break-even). At 5 gwei the fork scorecard only shows a gain at $50,000. The estimate a wallet shows is about 6.4M gas, because the reserve is 5,805,555 (the 3,755,555 the reference needs to read, plus 2,050,000 for the rest of the path) and `eth_estimateGas` returns the lowest limit that succeeds. Only the gas used is paid.
 
 The makers' prices arrive only from cooperating builders. The three that placed them in the tests built 77% of the blocks of one 8-hour window, and a builder can stop at any time; Eureka placed none in two tries. The mainnet vault 2.1 uses a demo gate, `EDGE_BPS` 10,000, so that swaps of $1 try the makers, while the production value is 4, which sends a swap below roughly 0.65 ETH at 0.2 gwei to the baseline. The mainnet evidence at size is three Titan bundles, two of $1,000 and one of $10,000, and no public-mempool swap above a few dollars. A router does not see the price by itself: a plain simulation, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output at more gas, so a router has to simulate with Titan's public state overrides to see the maker price, which is what the Swap page does. Also, the dust sale is visible in the code and anyone can copy it, so there is no moat.
 
-## The path that led here
+## History
 
 Vault 1 was a curated vault, routable by aggregators, which held a concentrated position and rebalanced on the makers' reference. In 31 hours it received 72 external swaps, $72.40 in total, and its liquidity providers ended 0.455 USDC below v3 (0.63% of the volume, 0.420 of it in Titan blocks), which I read as arbitrage against the makers' fresher price; the pool held about $40, so the amounts are cents and the sign is what was measured. Vault 2 replaced the curator's signed intents with a permissionless recentre and a swap path that fills from the makers, and it reverted without fresh makers, so no simulation could produce an output or a gas figure. Vault 2.1 adds the baseline, the gate, the undone self-call and the fallback, so a simulation returns what Uniswap pays and a swap gets at least the baseline quote of its own transaction, before gas.
 

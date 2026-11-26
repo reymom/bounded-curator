@@ -53,7 +53,7 @@ half-width of the ranges it places (default `INIT_HALF_WIDTH`, 600) and `RECENTE
 the reference must move from the range's centre first (default half the half-width). Without
 `RECENTER` the deployment is the one above.
 
-## `Deploy.s.sol`, the aggregator vault for any pair
+## `Deploy.s.sol`, any pair
 
 `runAggregator()` deploys vault 2.1 (reference, block reference, hook, pool) for the pair `PAIR` names:
 `USDC_WETH` (default), `WETH_USDT`, `USDC_WBTC`, `USDC_CBBTC` or `CUSTOM`. A preset is the table in `pair()`: base and
@@ -96,7 +96,7 @@ DEPLOY_MAINNET=true PAIR=USDC_WBTC forge script script/Deploy.s.sol --sig "runAg
   --fork-url <mainnet RPC> --sender <any address>
 ```
 
-### A second pair over a library that is already deployed
+### Second pair
 
 `AggregatorLib` is the same bytecode for every pair, so it is deployed once. `forge script` deploys it with CREATE2
 and links it, and skips the deployment when that address already holds code, so a second run of the script finds it.
@@ -212,7 +212,7 @@ local --mine` hands the transactions to the node.
 reading needs every venue of the reference to fill the dust sale, so the venues are the ones that do.
 Fees: tip 0.05 gwei for the public transactions, 0.15 gwei for the bundles, max fee 0.45 gwei.
 
-## Vault 2.1 on mainnet, in order
+## Mainnet order
 
 `LIVE_TAG=v21` points `aggregator_run.py` and `public_swaps.py` at vault 2.1. Vault 2's files
 (`script/live/aggregator.json`, `public_swaps.jsonl`, `broadcast/`) are then left alone: 2.1 writes
