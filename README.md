@@ -98,6 +98,10 @@ The makers' prices arrive only from cooperating builders. The three that placed 
 
 Vault 1 was a curated vault, routable by aggregators, which held a concentrated position and rebalanced on the makers' reference. In 31 hours it received 72 external swaps, $72.40 in total, and its liquidity providers ended 0.455 USDC below v3 (0.63% of the volume, 0.420 of it in Titan blocks), which I read as arbitrage against the makers' fresher price; the pool held about $40, so the amounts are cents and the sign is what was measured. Vault 2 replaced the curator's signed intents with a permissionless recentre and a swap path that fills from the makers, and it reverted without fresh makers, so no simulation could produce an output or a gas figure. Vault 2.1 adds the baseline, the gate, the undone self-call and the fallback, so a simulation returns what Uniswap pays and a swap gets at least the baseline quote of its own transaction, before gas.
 
+## Partners
+
+No partner integrations.
+
 ## Contracts
 
 Ethereum mainnet.
