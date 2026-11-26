@@ -1,12 +1,12 @@
 // Turns the scorecard rows into public/data/scorecard.json, with the method of
-// bc-aggregator/script/scorecard_report.py (same definitions, same percentile rule).
+// script/scorecard_report.py (same definitions, same percentile rule).
 // Run: node scripts/build-results.ts [path/to/rows.jsonl]   (Node 22.6+ with type stripping, or npx tsx)
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const rowsPath = process.argv[2] ?? resolve(here, '../../../bc-aggregator/test/fixtures/scorecard/rows.jsonl')
+const rowsPath = process.argv[2] ?? resolve(here, '../../test/fixtures/scorecard/rows.jsonl')
 const outPath = resolve(here, '../public/data/scorecard.json')
 
 type Leg = { ok: boolean; out: number; gas: number }
