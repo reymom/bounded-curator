@@ -139,3 +139,28 @@ table.tt tr:hover td { background: var(--sub); }
   * { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
   .reveal { opacity: 1; transform: none; }
 }
+
+/* Block animation */
+.bkgrid { display: grid; grid-template-columns: repeat(18, 1fr); gap: 4px; }
+@media (min-width: 720px) { .bkgrid { grid-template-columns: repeat(27, 1fr); gap: 5px; } }
+.bk { position: relative; display: block; aspect-ratio: 1; border-radius: 3px; border: 1px solid var(--line); background: transparent; transition: background .18s, border-color .18s, transform .18s, box-shadow .25s; }
+.bk b { position: absolute; inset: 0; display: grid; place-items: center; font: 600 9px var(--font-mono); color: var(--bg); }
+.bk.on { background: var(--line2); border-color: var(--line2); }
+.bk-slot { border: 1px dashed var(--dim); background: transparent; }
+.bk-slot b { color: var(--dim); }
+.bk-incoming { border-color: var(--cyan); }
+.bk-upd.on { background: var(--amber); border-color: var(--amber); transform: scale(1.12); box-shadow: 0 0 14px var(--amber); }
+.bk-swap.on { background: var(--cyan); border-color: var(--cyan); transform: scale(1.12); box-shadow: 0 0 18px var(--cyan); }
+.mkpill { font: 500 11px var(--font-mono); padding: 4px 10px; border: 1px solid var(--line2); border-radius: 99px; color: var(--dim); transition: all .25s; }
+.mkpill.on { color: var(--amber); border-color: var(--amber); box-shadow: 0 0 10px rgba(255, 178, 36, .25); }
+.mkpill.fill { color: var(--lime); border-color: var(--lime); box-shadow: 0 0 10px rgba(176, 239, 129, .3); }
+.bkstep { padding-left: 12px; border-left: 2px solid var(--line); color: var(--dim); transition: color .3s, border-color .3s; }
+.bkstep.past { color: var(--mut); }
+.bkstep.now { color: var(--ink); border-color: var(--amber); }
+@media (prefers-reduced-motion: reduce) { .bkstep { color: var(--ink); } }
+
+.mini { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.mb { display: block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line2); animation: mbin .35s ease-out backwards; }
+.mb-upd { background: var(--amber); border-color: var(--amber); box-shadow: 0 0 8px rgba(255, 178, 36, .5); }
+.mb-swap { background: var(--cyan); border-color: var(--cyan); box-shadow: 0 0 10px rgba(105, 221, 255, .6); }
+@keyframes mbin { from { opacity: 0; transform: translateY(-8px) scale(.6); } }

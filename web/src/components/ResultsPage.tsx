@@ -99,9 +99,8 @@ function ReceiptTable({ rows, first }: { rows: Receipt[]; first: string }) {
 
 export function ResultsPage() {
   const [data, setData] = useState<Scorecard | null>(null)
-  const [err, setErr] = useState<string | null>(null)
   useEffect(() => {
-    fetch('./data/scorecard.json').then((r) => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status)))).then(setData, (e) => setErr((e as Error).message))
+    fetch('./data/scorecard.json').then((r) => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status)))).then(setData, (e) => console.debug('scorecard', e))
   }, [])
 
   const all = data?.groups.flatMap((g) => g.perState.map((p) => p[1])) ?? []
@@ -109,40 +108,37 @@ export function ResultsPage() {
   const hi = Math.ceil(Math.max(10, ...all) / 10) * 10
 
   return (
-    <section className="mt-6">
+    <section className="mt-8">
       <Reveal>
-        <SectionHead num="09" eyebrow="Results" title="What was measured" />
-        <p className="mut mt-3 max-w-3xl text-[13.5px]">
-          Two kinds of measurement, kept apart. The first is executions of the deployed vault 2.1 bytecode on a fork, on the state Titan expected for each of
-          {' '}{data ? data.states : 171} blocks. The second is transactions on mainnet.
+        <SectionHead title="Results" />
+        <p className="mut mt-3 max-w-3xl text-[14px]">
+          The hook against the best Uniswap pool, measured on a fork of real block states, and the swaps sent on mainnet.
         </p>
       </Reveal>
 
-      <Reveal className="mt-6">
+      <Reveal className="mt-8">
         <div className="flex items-baseline justify-between gap-3 flex-wrap">
-          <h3 className="font-bold text-[20px] tracking-tight">Measured on a fork</h3>
-          <span className="chip chip-cyan">fork</span>
+          <h3 className="font-bold text-[22px] tracking-tight">Scorecard</h3>
+          <span className="chip chip-cyan">fork of {data ? data.states : 171} real block states</span>
         </div>
-        {err && <div className="note c-red mt-2">Could not load the scorecard data ({err}).</div>}
-        {!data && !err && <div className="mut text-[12.5px] mt-3">Loading…</div>}
+        {!data && <div className="min-h-[200px]" />}
         {data && (
           <>
             <p className="mut mt-2 max-w-3xl text-[13px]">
-              {data.states} states (blocks {fmtInt(data.firstBlock)} to {fmtInt(data.lastBlock)}), ETH {fmtInt(Math.round(data.ethUsd[0]))} to {fmtInt(Math.round(data.ethUsd[1]))} USD,
-              base fee {fmt(data.baseFeeGwei[0], 2)} to {fmt(data.baseFeeGwei[1], 2)} gwei, {fmtInt(data.rows)} swaps, {data.reverted} reverted. For each state, direction and
-              size the same swap ran through the hook and through Uniswap v3 0.05%, v3 0.01% and v4’s hookless native ETH/USDC pool. The states were taken every few
-              minutes over one window, so they are not independent draws of a market. The difference is in bps of the best alternative’s gross output; the best alternative is
-              chosen after gas, and gas is that of each call plus 21,000, priced at the state’s v3 ETH price. A fork run does not test whether a builder places the makers’ updates
-              in front of a swap.
+              Blocks {fmtInt(data.firstBlock)} to {fmtInt(data.lastBlock)}, ETH {fmtInt(Math.round(data.ethUsd[0]))} to {fmtInt(Math.round(data.ethUsd[1]))} USD,
+              base fee {fmt(data.baseFeeGwei[0], 2)} to {fmt(data.baseFeeGwei[1], 2)} gwei, {fmtInt(data.rows)} swaps, {data.reverted} reverted. Each swap ran through the
+              hook and through Uniswap v3 0.05%, v3 0.01% and v4’s hookless native ETH/USDC pool. The states were taken every few minutes over one window, so they
+              are not independent draws of a market. The difference is in bps of the best alternative’s gross output, and the best alternative is chosen after gas.
+              A fork run does not test whether a builder places the makers’ updates in front of a swap.
             </p>
 
             <div className="card panelpad mt-4">
               <div className="flex items-baseline justify-between gap-3 flex-wrap mb-1">
-                <span className="label">Hook against the best Uniswap pool, after gas at the base fee, bps</span>
+                <span className="label">After gas at the base fee, bps</span>
                 <span className="label">one dot per state</span>
               </div>
               <div className="note mb-3">
-                Black line: zero. Amber line: median. Filled dot: the maker path filled in that state. Hollow dot: the hook paid Uniswap v3’s price. Dots are clipped to the axis. Fork.
+                Black line: zero. Amber line: median. Filled dot: the maker path filled in that state. Hollow dot: the hook paid Uniswap v3’s price. Dots are clipped to the axis.
               </div>
               <div className="grid gap-x-8 gap-y-1 md:grid-cols-2">
                 {(['usdc_in', 'weth_in'] as const).map((d) => (
@@ -158,64 +154,72 @@ export function ResultsPage() {
                 ))}
               </div>
             </div>
-
-            <div className="card panelpad mt-5">
-              <div className="label mb-1">Median and share of states where the hook wins, after gas</div>
-              <div className="note mb-3">Fork. Positive means the hook pays more than the best Uniswap pool. The base fee in these states is {fmt(data.baseFeeGwei[0], 2)} to {fmt(data.baseFeeGwei[1], 2)} gwei.</div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-[12px] min-w-[720px]" style={{ borderCollapse: 'collapse' }}>
-                  <thead>
-                    <tr className="label text-left">
-                      <th className="py-2 pr-3 font-medium">Direction</th>
-                      <th className="py-2 pr-3 font-medium">Size</th>
-                      <th className="py-2 pr-3 font-medium text-right">Filled</th>
-                      <th className="py-2 pr-3 font-medium text-right">Before gas</th>
-                      <th className="py-2 pr-3 font-medium text-right">Base fee</th>
-                      <th className="py-2 pr-3 font-medium text-right">1 gwei</th>
-                      <th className="py-2 font-medium text-right">5 gwei</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.groups.map((g) => (
-                      <tr key={g.dir + g.usd} className="border-t border-line">
-                        <td className="py-2.5 pr-3">{DIR_LABEL[g.dir]}</td>
-                        <td className="py-2.5 pr-3 mono">{money(g.usd, 0)}</td>
-                        <td className="py-2.5 pr-3 text-right mono">{g.fresh}/{g.states}</td>
-                        <td className={'py-2.5 pr-3 text-right mono ' + tone(g.before.median)}>{sgn(g.before.median)}<div className="note">{Math.round(g.before.win * 100)}% win</div></td>
-                        {([g.after.base, g.after['1gwei'], g.after['5gwei']] as Stat[]).map((s, i) => (
-                          <td key={i} className={'py-2.5 text-right mono ' + (i < 2 ? 'pr-3 ' : '') + tone(s.median)}>{sgn(s.median)}<div className="note">{Math.round(s.win * 100)}% win</div></td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="note mt-3">
-                Best Uniswap pool after gas at the base fee, over all rows: v3 0.05% {Math.round((data.bestAlternativeShare.v3_500 ?? 0) * 100)}%, v3 0.01% {Math.round((data.bestAlternativeShare.v3_100 ?? 0) * 100)}%, v4 native {Math.round((data.bestAlternativeShare.v4_native ?? 0) * 100)}% (fork).
-              </div>
-            </div>
           </>
         )}
       </Reveal>
 
+      {data && (
+        <Reveal className="mt-10">
+          <div className="flex items-baseline justify-between gap-3 flex-wrap">
+            <h3 className="font-bold text-[22px] tracking-tight">Gas price</h3>
+            <span className="chip chip-cyan">fork of {data.states} real block states</span>
+          </div>
+          <div className="card panelpad mt-3">
+            <div className="label mb-1">Median and share of states where the hook wins, after gas</div>
+            <div className="note mb-3">Positive means the hook pays more than the best Uniswap pool. The base fee in these states is {fmt(data.baseFeeGwei[0], 2)} to {fmt(data.baseFeeGwei[1], 2)} gwei.</div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-[12px] min-w-[720px]" style={{ borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr className="label text-left">
+                    <th className="py-2 pr-3 font-medium">Direction</th>
+                    <th className="py-2 pr-3 font-medium">Size</th>
+                    <th className="py-2 pr-3 font-medium text-right">Filled</th>
+                    <th className="py-2 pr-3 font-medium text-right">Before gas</th>
+                    <th className="py-2 pr-3 font-medium text-right">Base fee</th>
+                    <th className="py-2 pr-3 font-medium text-right">1 gwei</th>
+                    <th className="py-2 font-medium text-right">5 gwei</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.groups.map((g) => (
+                    <tr key={g.dir + g.usd} className="border-t border-line">
+                      <td className="py-2.5 pr-3">{DIR_LABEL[g.dir]}</td>
+                      <td className="py-2.5 pr-3 mono">{money(g.usd, 0)}</td>
+                      <td className="py-2.5 pr-3 text-right mono">{g.fresh}/{g.states}</td>
+                      <td className={'py-2.5 pr-3 text-right mono ' + tone(g.before.median)}>{sgn(g.before.median)}<div className="note">{Math.round(g.before.win * 100)}% win</div></td>
+                      {([g.after.base, g.after['1gwei'], g.after['5gwei']] as Stat[]).map((s, i) => (
+                        <td key={i} className={'py-2.5 text-right mono ' + (i < 2 ? 'pr-3 ' : '') + tone(s.median)}>{sgn(s.median)}<div className="note">{Math.round(s.win * 100)}% win</div></td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="note mt-3">
+              Best Uniswap pool after gas at the base fee, over all rows: v3 0.05% {Math.round((data.bestAlternativeShare.v3_500 ?? 0) * 100)}%, v3 0.01% {Math.round((data.bestAlternativeShare.v3_100 ?? 0) * 100)}%, v4 native {Math.round((data.bestAlternativeShare.v4_native ?? 0) * 100)}%.
+            </div>
+          </div>
+        </Reveal>
+      )}
+
       <Reveal className="mt-10">
         <div className="flex items-baseline justify-between gap-3 flex-wrap">
-          <h3 className="font-bold text-[20px] tracking-tight">Mainnet receipts</h3>
+          <h3 className="font-bold text-[22px] tracking-tight">Mainnet swaps</h3>
           <span className="chip chip-lime">mainnet</span>
         </div>
         <p className="mut mt-2 max-w-3xl text-[13px]">
-          Vault 2.1 was tested with six public-mempool swaps of 1 USDC and 0.0006 WETH in alternation, each with the gas limit a public node returns from
-          eth_estimateGas. All six paid at least the v3 quote taken inside the same transaction and none reverted. A swap this small uses more gas than it
-          gains, so it shows the mechanism and no economic result. The two that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second.
+          Six public-mempool swaps of 1 USDC and 0.0006 WETH in alternation, each with the gas limit a public node returns from eth_estimateGas. All six paid at
+          least the v3 quote taken inside the same transaction and none reverted. A swap this small uses more gas than it gains, so it shows the mechanism and no
+          economic result. The two that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second.
         </p>
         <div className="card panelpad mt-4">
-          <div className="label mb-2">Public-mempool swaps</div>
+          <div className="label mb-2">Public mempool</div>
           <ReceiptTable rows={PUBLIC} first="Size" />
         </div>
-        <p className="mut mt-5 max-w-3xl text-[13px]">
-          For realistic sizes, the input was borrowed from the PoolManager inside one unlock and sold back on v3 in the same transaction, reverting unless the first leg paid
-          more than the v3 quote. These three are Titan bundles, not public-mempool swaps, retried each block so that a stale block cost nothing. The first leg is the vault
-          2.1 pool; the round trip lost money in each, so they show the price on the first leg and not a profit.
+        <p className="mut mt-6 max-w-3xl text-[13px]">
+          For realistic sizes, the input was borrowed from the PoolManager inside one unlock and sold back on v3 in the same transaction, reverting unless the first leg
+          paid more than the v3 quote. These three are Titan bundles, retried each block so that a stale block cost nothing. The round trip lost money in each, so they
+          show the price on the first leg and not a profit.
         </p>
         <div className="card panelpad mt-4">
           <div className="label mb-2">Titan bundles</div>
