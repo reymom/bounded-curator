@@ -12,8 +12,8 @@ shuts: through the hook the swap uses 340k to 350k gas at $1k, 360k to 420k at $
 150k to 220k). Those per-cell medians are the skip gas below. The skipped swap pays v3 0.05% (the live hook has no v4
 venue); the best Uniswap venue is chosen after gas among the three alternatives, as `scorecard_report.py` does.
 
-Evaluation: for a gas price and a gate (edge, premium, floor), a row takes the hook's row when
-`notional >= floor and notional * edge / 1e4 >= premium * gasprice`, else the skip path. Result = hook (or skip) after
+Evaluation: for a gas price and a gate (edge, premium), a row takes the hook's row when
+`notional * edge / 1e4 >= premium * gasprice`, else the skip path. Result = hook (or skip) after
 gas minus the best Uniswap alternative after gas, in bps of the best alternative's gross output; mean over the 171 states.
 Gas prices: the row's own base fee, 0.5, 1, 2, 5 gwei. Grid: edge 1 to 100 bps, premium 100k to 3M gas. Only the ratio
 `premium / edge` matters at a given gas price (the gate is `notional >= premium * 1e4 / edge * gasprice`).
