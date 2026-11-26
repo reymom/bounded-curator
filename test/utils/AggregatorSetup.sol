@@ -53,7 +53,6 @@ abstract contract AggregatorSetup is VaultSetup {
     uint256 internal constant EDGE_BPS = 4;
     uint256 internal constant PREMIUM_GAS = 1_300_000;
     uint256 internal constant SWAP_GAS_RESERVE = 3_400_000;
-    uint256 internal constant MIN_NOTIONAL_UNITS = 0;
     // The mock Uniswap v3 pool pays the mid less 20%, so the fresh path beats it whatever a swap's
     // size or split unless a test sets a better price with `v3.set`.
     uint256 internal constant V3_FEE_BPS = 2_000;
@@ -172,7 +171,6 @@ abstract contract AggregatorSetup is VaultSetup {
             edgeBps: EDGE_BPS,
             premiumGas: PREMIUM_GAS,
             swapGasReserve: SWAP_GAS_RESERVE,
-            minNotionalUnits: 0,
             ethPool: address(0),
             v4Fee: 0,
             v4TickSpacing: 0

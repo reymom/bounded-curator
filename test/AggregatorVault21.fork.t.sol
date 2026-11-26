@@ -50,20 +50,13 @@ interface IV4Quoter {
 /// @dev The deployment script with the swap gas reserve a test chooses.
 contract DeployWithReserve is Deploy {
     uint256 public reserve;
-    /// @dev The size floor in finney (1e15 wei); zero unless a test sets it.
-    uint256 public floorFinney;
 
     function setReserve(uint256 reserve_) external {
         reserve = reserve_;
     }
 
-    function setFloorFinney(uint256 floor_) external {
-        floorFinney = floor_;
-    }
-
     function _envUint(string memory name, uint256 fallback_) internal view override returns (uint256) {
         if (reserve != 0 && keccak256(bytes(name)) == keccak256("SWAP_GAS_RESERVE")) return reserve;
-        if (keccak256(bytes(name)) == keccak256("MIN_NOTIONAL_FINNEY")) return floorFinney;
         return super._envUint(name, fallback_);
     }
 }
@@ -547,7 +540,7 @@ contract AggregatorVault21ForkTest is AggregatorVault21Base {
     /// @dev The gate is `notional * edgeBps / 10_000 >= premiumGas * gasprice`: with the defaults and a
     /// 1 gwei gas price, 3.25 WETH.
     function test_gate_theThresholdIsEdgeBpsOverPremiumGasAtTheGasPrice() public {
-        (, uint256 edgeBps, uint256 premiumGas,,) = AggregatorLib.unpackV3(vault.v3Config());
+        (, uint256 edgeBps, uint256 premiumGas,) = AggregatorLib.unpackV3(vault.v3Config());
         uint256 threshold = premiumGas * GWEI * 10_000 / edgeBps;
         console2.log("WETH input at which the fresh path is tried at 1 gwei", threshold);
 
@@ -726,49 +719,5 @@ contract AggregatorVault21MeasureTest is AggregatorVault21Base {
             console2.log("min gas limit, fresh tried on stale makers (= reserve + what ran before)", minFailed);
             console2.log("min gas limit, fresh filled", minFilled);
         }
-    }
-}
-
-/// @notice The size floor on the real makers, deployed as the script's defaults do (1,000 finney, 1 ETH of
-/// the swap's value): at gas price zero, below it no maker is called and Uniswap v3 fills; at it the makers
-/// are tried.
-contract AggregatorVault21FloorForkTest is AggregatorVault21Base {
-    uint256 deployed;
-
-    function setUp() public {
-        _setUpFork();
-        script.setFloorFinney(1_000);
-        _deployStack(0);
-        deployed = vm.snapshotState();
-    }
-
-    function _fresh() internal {
-        vm.revertToState(deployed);
-        _applyOverrides(fixture);
-    }
-
-    function test_floor_belowItNoMakerIsCalled_atItTheMakersAreTried() public {
-        _fresh();
-        Result memory below = _swapPM(false, 1 ether - 1);
-        assertTrue(below.ok && below.filled && !below.fresh, "below: Uniswap v3 fills");
-        assertEq(below.makerTransfers, 0, "no maker was called");
-        (bool stored,) = blockRef.stored();
-        assertFalse(stored, "the reference was not read");
-
-        _fresh();
-        Result memory at_ = _swapPM(false, 1 ether);
-        assertGt(at_.makerTransfers, 0, "at the floor the makers are tried");
-    }
-
-    /// @dev USDC in is valued at what Uniswap v3 pays for it in WETH: about 1,680 USDC is 1 WETH on this fixture.
-    function test_floor_usdcInIsValuedAtTheV3Quote() public {
-        _fresh();
-        Result memory below = _swapPM(true, 1_500e6);
-        assertTrue(below.ok && !below.fresh);
-        assertEq(below.makerTransfers, 0, "1,500 USDC is under 1 WETH: no maker was called");
-
-        _fresh();
-        Result memory above = _swapPM(true, 2_500e6);
-        assertGt(above.makerTransfers, 0, "2,500 USDC is over 1 WETH: the makers are tried");
     }
 }

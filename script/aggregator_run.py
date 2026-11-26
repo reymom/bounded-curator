@@ -238,14 +238,13 @@ def wait_for_base_fee(limit):
 
 def v3_config(hook):
     """The Uniswap v3 side the vault was deployed with, from `v3Config()`: pool, edgeBps, premiumGas,
-    swapGasReserve, minNotional (wei). Vault 2 has none: an empty dict."""
+    swapGasReserve. Vault 2 has none: an empty dict."""
     try:
         word = num(cast_call(hook, "v3Config()(uint256)"))
     except Fail:
         return {}
     return {"v3Pool": "0x" + format(word & (1 << 160) - 1, "040x"), "edgeBps": (word >> 160) & 0xFFFF,
-            "premiumGas": (word >> 176) & 0xFFFFFF, "swapGasReserve": (word >> 200) & 0xFFFFFF,
-            "minNotional": (word >> 224) * 10**15}
+            "premiumGas": (word >> 176) & 0xFFFFFF, "swapGasReserve": (word >> 200) & 0xFFFFFF}
 
 
 def deployment(_):

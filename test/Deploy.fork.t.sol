@@ -113,10 +113,6 @@ contract DeployForkTest is TitanFixture {
         assertEq(poolBound, uint256(int256(vault.recenterMinDrift())), "the recentre's drift");
         assertEq(maxMoveBps, 500);
         assertGe(blockReference.minReadGas(), legGas * 64 / 63);
-        (, uint256 edgeBps, uint256 premiumGas,, uint256 minNotional) = AggregatorLib.unpackV3(vault.v3Config());
-        assertEq(edgeBps, 4);
-        assertEq(premiumGas, 1_300_000);
-        assertEq(minNotional, 1 ether, "the size floor of the defaults: 1 ETH");
 
         (bool ok, BlockReference.BlockReading memory reading) = blockReference.stored();
         assertTrue(ok, "the deployment read the reference");

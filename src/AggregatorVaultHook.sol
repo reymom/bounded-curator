@@ -108,10 +108,6 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     /// the WETH side of the swap. The constructor cannot tell that the pool's other token is WETH, so the
     /// deployment must name a pool of WETH.
     /// @param premiumGas The gas the fresh path costs more than the Uniswap v3 path, in the gate above.
-    /// @param minNotionalUnits The size below which the fresh path is never tried, whatever the gas price:
-    /// the swap's value in wei (the same value the gate uses) must be at least this many times 1e15 wei.
-    /// Zero for no floor. A constant `edgeBps` cannot fit every size: the makers' edge over Uniswap grows
-    /// faster than the gas it costs, and small swaps lose what the edge does not cover.
     /// @param swapGasReserve When the fresh path is to be tried, the gas that must be left: at
     /// least what the block reference's read needs (`minReadGas`) and the rest of the path. Below it
     /// the swap reverts, so a gas estimate is enough for the fresh path.
@@ -134,7 +130,6 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         uint256 edgeBps;
         uint256 premiumGas;
         uint256 swapGasReserve;
-        uint256 minNotionalUnits;
         address ethPool;
         uint24 v4Fee;
         int24 v4TickSpacing;
@@ -193,7 +188,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
         IERC20(Currency.unwrap(p.currency1)).forceApprove(address(blockReference), type(uint256).max);
         _aggregation =
             AggregatorLib.pack(a.lpShareBps, a.legGas, a.dust0, a.dust1, a.recenterPoolBound, a.maxRecenterMoveBps);
-        _v3Config = AggregatorLib.packV3(a.v3Pool, a.edgeBps, a.premiumGas, a.swapGasReserve, a.minNotionalUnits);
+        _v3Config = AggregatorLib.packV3(a.v3Pool, a.edgeBps, a.premiumGas, a.swapGasReserve);
         // The ETH pool's word, and above its two flags the hookless v4 venue's tick spacing and fee.
         uint256 ethPoolWord = _packEthPool(a.ethPool, p.currency0, p.currency1);
         _ethConfig =
@@ -231,7 +226,7 @@ contract AggregatorVaultHook is RecenteringVaultHook {
     }
 
     /// @notice What the Uniswap v3 side was deployed with, in one word: `AggregatorLib.unpackV3`
-    /// gives the pool, `edgeBps`, `premiumGas`, `swapGasReserve` and the size floor in wei back.
+    /// gives the pool, `edgeBps`, `premiumGas` and `swapGasReserve` back.
     function v3Config() external view returns (uint256) {
         return _config().v3Config;
     }

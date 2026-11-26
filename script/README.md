@@ -233,9 +233,6 @@ makers:
 With 500, a swap of one dollar does not try the makers at 0.2 to 0.5 gwei (fork: 303k gas, straight to v3).
 `PREMIUM_GAS` and `SWAP_GAS_RESERVE` (default `minReadGas + 2,050,000` = 5,805,555) stay at their defaults.
 
-`MIN_NOTIONAL_FINNEY` (default 1000, that is 1 ETH of the swap's value in wei) is a size floor under the gate: below it
-the makers are never tried, at any gas price. Zero turns it off, as the small-swap demos with `EDGE_BPS=10000` need.
-
 1. Read the wallet (read only): `export LIVE_TAG=v21` and `cast balance <wallet> --rpc-url <RPC>`.
 
 2. Deploy. It waits for a base fee under 0.3 gwei, polling every 12 s, then broadcasts:

@@ -42,8 +42,6 @@ contract LiveDeploy is Deploy {
         if (hash == keccak256("RECENTER_HALF_WIDTH")) return 300;
         if (hash == keccak256("RECENTER_MIN_DRIFT")) return 0;
         if (hash == keccak256("RECENTER_POOL_BOUND")) return 300;
-        // The run's test swaps are of 0.001 WETH: no size floor.
-        if (hash == keccak256("MIN_NOTIONAL_FINNEY")) return 0;
         return super._envUint(name, fallback_);
     }
 }
