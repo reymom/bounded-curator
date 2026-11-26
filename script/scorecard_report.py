@@ -15,8 +15,8 @@ Definitions
     alternative is chosen after gas, for each gas price.
   difference in bps: (hook - best alternative) over the best alternative's gross output value.
   gas price scenarios: the fork block's base fee, 1 gwei, 5 gwei.
-  gate: the production gate (EDGE_BPS 4, PREMIUM_GAS 1.3M): the hook is used when
-    notional_wei x 4 / 10,000 >= 1,300,000 x gas price, with notional the input in wei for WETH in and
+  gate: the production gate (EDGE_BPS 4, PREMIUM_GAS 1.3M, size floor 1 ETH): the hook is used when
+    notional_wei >= 1e18 and notional_wei x 4 / 10,000 >= 1,300,000 x gas price, with notional the input in wei for WETH in and
     the v3 quote in wei for USDC in (AggregatorLib._worthTrying), from information before the block.
     When the gate says no the router takes the best Uniswap alternative.
 """
@@ -31,6 +31,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 DIR = os.path.join(ROOT, "test", "fixtures", "scorecard")
 ALTS = ["v3_500", "v3_100", "v4_native"]
 EDGE_BPS, PREMIUM_GAS = 4, 1_300_000
+MIN_NOTIONAL = 10**18  # the size floor, MIN_NOTIONAL_FINNEY 1000 (1e15 wei each)
 GWEI = 10**9
 SCEN = [("base fee", None), ("1 gwei", GWEI), ("5 gwei", 5 * GWEI)]
 TAG = "[M-fork]"
@@ -69,7 +70,7 @@ def evaluate(row, gp_wei):
     hook_net = hook_gross - gas_usd(row, hook["gas"], gp) if hook["ok"] else -gas_usd(row, hook["gas"], gp)
     after = (hook_net - alt_net[best_name]) / best_before * 1e4
     notional = row["amountIn"] if row["dir"] == "weth_in" else row["v3Quote"]
-    gate = notional * EDGE_BPS // 10_000 >= PREMIUM_GAS * gp
+    gate = notional >= MIN_NOTIONAL and notional * EDGE_BPS // 10_000 >= PREMIUM_GAS * gp
     return before, after, best_name, gate, hook_net, alt_net[best_name], best_before
 
 
@@ -170,7 +171,7 @@ def main():
 
     w("## Routing through the hook only when the production gate says so\n")
     w(
-        f"Gate: notional (wei) x {EDGE_BPS} / 10,000 >= {PREMIUM_GAS:,} x gas price {TAG}. The router decides from the swap and the gas price, "
+        f"Gate: notional (wei) >= {MIN_NOTIONAL:,} and notional (wei) x {EDGE_BPS} / 10,000 >= {PREMIUM_GAS:,} x gas price {TAG}. The router decides from the swap and the gas price, "
         "before the block; when the gate says yes the result is the hook's (maker path or its Uniswap v3 fallback, as executed), "
         "when it says no the router takes the best Uniswap alternative after gas. Net gain is against always taking the best Uniswap "
         "alternative, after gas, in bps of the trade and in USD per trade, averaged over all states of that size and direction.\n"
