@@ -46,7 +46,8 @@ V3_POOL = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
 USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 FLASH_EVENT = "FlashProbed(bool,uint256,uint256,uint256,uint256,uint256)"
-PATH_EVENT = "PathFilled(bytes32,address,bool,uint256)"
+# The final hook's PathFilled (venue: 0 makers, 1 v3, 2 v4) and the first vault 2.1 hook's (fresh, v3 quote).
+PATH_EVENTS = {"PathFilled(bytes32,address,uint8,uint256,uint256)": "venue", "PathFilled(bytes32,address,bool,uint256)": "fresh"}
 GAS_LIMIT = 8_000_000  # above the hook's swap reserve (3.83M final, 5.8M first); only gas used is paid
 
 
@@ -301,16 +302,20 @@ def verify(args):
             print(f"  {i:4d} update  {name:10s} via {'registry' if to == vu.REGISTRY else 'direct'}  {t['hash']}")
     print(f"  ({index} transactions before the probe's; makers updated before it: {len(updated)})")
 
-    flash_topic, path_topic = keccak_text(FLASH_EVENT), keccak_text(PATH_EVENT)
+    flash_topic = keccak_text(FLASH_EVENT)
+    path_topics = {keccak_text(sig): layout for sig, layout in PATH_EVENTS.items()}
     transfer_topic = keccak_text("Transfer(address,address,uint256)")
     flash = next((lg for lg in receipt["logs"] if lg["topics"][0] == flash_topic and lg["address"].lower() == probe), None)
-    path = next((lg for lg in receipt["logs"] if lg["topics"][0] == path_topic and lg["address"].lower() == HOOK.lower()), None)
+    path = next((lg for lg in receipt["logs"] if lg["topics"][0] in path_topics and lg["address"].lower() == HOOK.lower()), None)
     if not flash:
         raise Fail("no FlashProbed event: the transaction did not complete the round trip")
     d = flash["data"][2:]
     zero_for_one = bool(int(vu.word(d, 0), 16))
     amount_in, quote, first_out, back, shortfall = (int(vu.word(d, i), 16) for i in range(1, 6))
-    if path:
+    if path and path_topics[path["topics"][0]] == "venue":
+        venue = ("makers", "v3", "v4")[int(path["data"][2:66], 16)]
+        print(f"\nPathFilled (the hook): {venue}  v3Quote {int(path['data'][66:130], 16)}  v4Quote {int(path['data'][130:194], 16)}")
+    elif path:
         fresh = bool(int(path["data"][2:66], 16))
         print(f"\nPathFilled (the hook): {'makers' if fresh else 'v3'}  v3Quote {int(path['data'][66:130], 16)}")
     else:
