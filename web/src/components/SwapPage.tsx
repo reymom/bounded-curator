@@ -311,7 +311,7 @@ export function SwapPage() {
           </div>
 
           <div className="mt-5 grid gap-2">
-            {!getEth() && <div className="note c-amber">No browser wallet found. Quotes work without one.</div>}
+            {!getEth() && <div className="note c-amber">No browser wallet found.</div>}
             {getEth() && !wallet && <button className="btn btn-hot" onClick={connect}>Connect wallet</button>}
             {wallet && !onMainnet && <button className="btn btn-hot" onClick={switchChain}>Switch wallet to Ethereum mainnet</button>}
             {wallet && onMainnet && (

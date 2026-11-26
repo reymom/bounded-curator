@@ -69,7 +69,7 @@ const BUNDLES: Receipt[] = [
 function ReceiptTable({ rows, first }: { rows: Receipt[]; first: string }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-[12px] min-w-[720px]" style={{ borderCollapse: 'collapse' }}>
+      <table className="w-full text-[12px] min-w-[640px] whitespace-nowrap" style={{ borderCollapse: 'collapse' }}>
         <thead>
           <tr className="label text-left">
             <th className="py-2 pr-3 font-medium">{first}</th>
@@ -168,7 +168,7 @@ export function ResultsPage() {
             <div className="label mb-1">Median and share of states where the hook wins, after gas</div>
             <div className="note mb-3">Positive means the hook pays more than the best Uniswap pool. The base fee in these states is {fmt(data.baseFeeGwei[0], 2)} to {fmt(data.baseFeeGwei[1], 2)} gwei.</div>
             <div className="overflow-x-auto">
-              <table className="w-full text-[12px] min-w-[720px]" style={{ borderCollapse: 'collapse' }}>
+              <table className="w-full text-[12px] min-w-[640px] whitespace-nowrap" style={{ borderCollapse: 'collapse' }}>
                 <thead>
                   <tr className="label text-left">
                     <th className="py-2 pr-3 font-medium">Direction</th>

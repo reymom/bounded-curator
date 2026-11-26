@@ -19,6 +19,14 @@ const MAKERS: Record<string, string> = {
   '0x71e790dd841c8a9061487cb3e78c288e75ce0b3d': 'Kipseli',
   '0x00000003f1ec2379e79f58e12ec6c4f51ee92149': 'Tempest',
 }
+// The address an update names in its calldata, mapped to the maker whose Titan state (titan_getPammVenues) holds it.
+// 0xb09999a4 is in Bebop's state, 0xc9a956b5 in Kipseli's; the other two are the makers' own addresses.
+const UPDATE_TARGETS: Record<string, string> = {
+  '0xb09999a44e3240193193be9dd99cc73c8cc945a6': 'Bebop',
+  '0xcf211b4dd0d2be5c173ea57bcf938fc61d1d3bd3': 'El Zorro',
+  '0xc9a956b5196dfe110debe8781857bc8b97d32091': 'Kipseli',
+  '0x00000003f1ec2379e79f58e12ec6c4f51ee92149': 'Tempest',
+}
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const RPCS = ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org', 'https://rpc.mevblocker.io']
@@ -45,7 +53,12 @@ const txs = (block.transactions as any[]).map((t) => {
   const index = Number(BigInt(t.transactionIndex))
   const to: string | null = t.to ? String(t.to).toLowerCase() : null
   const kind = t.hash.toLowerCase() === SWAP ? 'swap' : to === REGISTRY ? 'update' : 'other'
-  return { index, hash: t.hash as string, from: String(t.from).toLowerCase(), to, selector: String(t.input).slice(0, 10), kind }
+  const input = String(t.input)
+  let maker: string | undefined
+  if (kind === 'update') {
+    for (let o = 10; o + 64 <= input.length && !maker; o += 64) maker = UPDATE_TARGETS['0x' + input.slice(o + 24, o + 64).toLowerCase()]
+  }
+  return { index, hash: t.hash as string, from: String(t.from).toLowerCase(), to, selector: input.slice(0, 10), kind, ...(maker ? { maker } : {}) }
 })
 const updates = txs.filter((t) => t.kind === 'update').map((t) => t.index)
 
@@ -109,6 +122,7 @@ const out = {
   txs,
 }
 writeFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../public/data/block_26495331.json'), JSON.stringify(out) + '\n')
+console.log(txs.filter((t) => t.kind === 'update').map((t) => t.index + ':' + t.maker).join(' '))
 console.log('txs', txs.length, 'swap at', swapIndex, 'updates at', updates.join(','))
 console.log('dust', dust.map((d) => d.maker + ' ' + d.usdcIn + '->' + d.wethOut).join('; '))
 console.log('fill', fill)

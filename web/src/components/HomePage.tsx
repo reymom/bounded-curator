@@ -12,12 +12,10 @@ const STEPS: Array<[string, string]> = [
 export function HomePage() {
   return (
     <div>
-      <section className="pt-10 sm:pt-14 pb-8">
-        <h1 className="font-extrabold tracking-tight text-[34px] sm:text-[52px] leading-[1.05] max-w-4xl">Uniswap swaps at the makers’ price</h1>
-        <p className="mut mt-4 max-w-2xl text-[16px] sm:text-[18px] leading-relaxed">
-          A Uniswap v4 hook whose swaps reach the propAMM makers of Ethereum, and take Uniswap’s own price in blocks where the makers’ updates are not in front of them.
-        </p>
-        <div className="flex flex-wrap gap-3 mt-6">
+      <section className="pt-6 sm:pt-8 pb-5">
+        <h1 className="font-extrabold tracking-tight text-[32px] sm:text-[46px] leading-[1.05] max-w-4xl">Uniswap swaps at the makers’ price</h1>
+        <p className="mut mt-3 max-w-3xl text-[16px] sm:text-[18px] leading-relaxed">A Uniswap v4 hook that fills swaps through Ethereum’s propAMM makers when they pay more than Uniswap, and through Uniswap when they do not.</p>
+        <div className="flex flex-wrap gap-3 mt-4">
           <a className="btn btn-hot" href="#/swap">Quote a swap</a>
           <a className="btn" href="#/results">Results</a>
           <a className="btn" target="_blank" rel="noopener" href={config.etherscan + '/address/' + config.hook}>Hook on Etherscan</a>
