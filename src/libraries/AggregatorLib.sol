@@ -821,18 +821,16 @@ library AggregatorLib {
     /// bits, then 16 bits of `edgeBps`, 24 bits each of `premiumGas` and `gasReserve`, and 32 bits of the
     /// size floor `minNotionalUnits`, in units of `NOTIONAL_UNIT` wei.
     /// @dev Reverts when a value does not fit.
-    function packV3(
-        address v3Pool,
-        uint256 edgeBps,
-        uint256 premiumGas,
-        uint256 gasReserve,
-        uint256 minNotionalUnits
-    ) internal pure returns (uint256) {
+    function packV3(address v3Pool, uint256 edgeBps, uint256 premiumGas, uint256 gasReserve, uint256 minNotionalUnits)
+        internal
+        pure
+        returns (uint256)
+    {
         if (edgeBps >= 1 << 16 || premiumGas >= 1 << 24 || gasReserve >= 1 << 24 || minNotionalUnits >= 1 << 32) {
             revert AmountTooLarge();
         }
-        return uint256(uint160(v3Pool)) | edgeBps << 160 | premiumGas << 176 | gasReserve << 200
-            | minNotionalUnits << 224;
+        return
+            uint256(uint160(v3Pool)) | edgeBps << 160 | premiumGas << 176 | gasReserve << 200 | minNotionalUnits << 224;
     }
 
     /// @notice The ETH pool's deployment values in one word: its address in the low 160 bits, then one
