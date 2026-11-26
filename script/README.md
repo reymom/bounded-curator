@@ -231,7 +231,7 @@ makers:
 | 10000 | 0.00026 ETH (~$0.43) | 0.00046 ETH (~$0.75) | 0.00065 ETH (~$1.08) |
 
 With 500, a swap of one dollar does not try the makers at 0.2 to 0.5 gwei (fork: 303k gas, straight to v3).
-`PREMIUM_GAS` and `SWAP_GAS_RESERVE` (default `minReadGas + 2,050,000` = 5,805,555) stay at their defaults.
+`PREMIUM_GAS` stays at its default; `REFERENCE_VENUE_GAS` is 200,000 for `USDC_WETH` (the heaviest maker quote measured is 148k) and `SWAP_GAS_RESERVE` defaults to `minReadGas + 1,600,000` = 3,831,746.
 
 1. Read the wallet (read only): `export LIVE_TAG=v21` and `cast balance <wallet> --rpc-url <RPC>`.
 

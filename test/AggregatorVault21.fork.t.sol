@@ -634,7 +634,7 @@ contract AggregatorVault21MeasureTest is AggregatorVault21Base {
     function setUp() public {
         _setUpFork();
         // The block reference's read floor, plus one.
-        _deployStack(3_755_556);
+        _deployStack(2_231_747);
         deployed = vm.snapshotState();
     }
 
@@ -713,8 +713,8 @@ contract AggregatorVault21MeasureTest is AggregatorVault21Base {
             uint256 minFilled = _minGas(fresh, zeroForOne, x, true, 100_000, 12_000_000);
             uint256 hi = _minGasPastReserve(stale, zeroForOne, x);
             console2.log("min gas limit at which the reserve check passes", hi);
-            console2.log("  so what ran before the check (router, v3 quote)", hi - 3_755_556);
-            console2.log("  reserve the fresh fill needs", minFilled - (hi - 3_755_556));
+            console2.log("  so what ran before the check (router, v3 quote)", hi - 2_231_747);
+            console2.log("  reserve the fresh fill needs", minFilled - (hi - 2_231_747));
             console2.log("min gas limit, gate skipped", minSkipped);
             console2.log("min gas limit, fresh tried on stale makers (= reserve + what ran before)", minFailed);
             console2.log("min gas limit, fresh filled", minFilled);
