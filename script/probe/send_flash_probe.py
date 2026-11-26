@@ -40,13 +40,14 @@ LOCAL = "LIVE_RPC" in os.environ
 RPC = os.environ.get("LIVE_RPC", "https://ethereum-rpc.publicnode.com")
 TITAN_RPC = "https://rpc.titanbuilder.xyz"
 
-HOOK = "0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888"
+# The final hook; PROBE_HOOK=0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888 for the first vault 2.1 hook and its probe.
+HOOK = os.environ.get("PROBE_HOOK", "0x7e8372eedA9938b8f851abBf436af788E77CE888")
 V3_POOL = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
 USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 FLASH_EVENT = "FlashProbed(bool,uint256,uint256,uint256,uint256,uint256)"
 PATH_EVENT = "PathFilled(bytes32,address,bool,uint256)"
-GAS_LIMIT = 8_000_000  # the hook leaves 5.8M for the makers' path; only gas used is paid
+GAS_LIMIT = 8_000_000  # above the hook's swap reserve (3.83M final, 5.8M first); only gas used is paid
 
 
 class Fail(Exception):

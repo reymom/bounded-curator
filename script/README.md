@@ -218,11 +218,13 @@ Fees: tip 0.05 gwei for the public transactions, 0.15 gwei for the bundles, max 
 (`script/live/aggregator.json`, `public_swaps.jsonl`, `broadcast/`) are then left alone: 2.1 writes
 `script/live/aggregator_v21.json`, `public_swaps_v21.jsonl`, `aggregator_run_v21.log` and forge's records in
 `broadcast-v21/`. The deploy reuses the live `PropAmmReference` and `BlockReference`; `Deploy.s.sol` does not deploy
-a new block reference when `BLOCK_REFERENCE` is set.
+a new block reference when `BLOCK_REFERENCE` is set. `LIVE_TAG=final` keeps the final hook's files apart in the same way
+(`aggregator_final.json`, `public_swaps_final.jsonl`, `aggregator_run_final.log`, `broadcast-final/`), and its deploy
+creates a new `PropAmmReference` and `BlockReference`.
 
 The gate is `notional * EDGE_BPS / 1e4 >= PREMIUM_GAS * tx.gasprice`, with `PREMIUM_GAS` 1,300,000. The production
-value is `EDGE_BPS=4` (the default). The mainnet deployment uses `EDGE_BPS=10000`, so that swaps of one dollar try the
-makers:
+value is `EDGE_BPS=4` (the default), which the final hook uses. The first vault 2.1 deployment used `EDGE_BPS=10000`,
+so that swaps of one dollar would try the makers:
 
 | EDGE_BPS | smallest swap that tries the makers at 0.2 gwei | at 0.35 gwei | at 0.5 gwei |
 |----------|------|------|------|
@@ -233,9 +235,19 @@ makers:
 With 500, a swap of one dollar does not try the makers at 0.2 to 0.5 gwei (fork: 303k gas, straight to v3).
 `PREMIUM_GAS` stays at its default; `REFERENCE_VENUE_GAS` is 200,000 for `USDC_WETH` (the heaviest maker quote measured is 148k) and `SWAP_GAS_RESERVE` defaults to `minReadGas + 1,600,000` = 3,831,746.
 
-1. Read the wallet (read only): `export LIVE_TAG=v21` and `cast balance <wallet> --rpc-url <RPC>`.
+1. Read the wallet (read only): `export LIVE_TAG=final` and `cast balance <wallet> --rpc-url <RPC>`.
 
-2. Deploy. It waits for a base fee under 0.3 gwei, polling every 12 s, then broadcasts:
+2. Deploy. It waits for a base fee under `--max-base-fee`, polling every 12 s, then broadcasts. The final hook:
+
+       export LIVE_TAG=final
+       python3 script/aggregator_run.py deploy --broadcast --max-base-fee 0.1gwei --tip 0.02gwei --max-fee 0.2gwei \
+         2>&1 | tee -a script/live/aggregator_run_final.log
+
+   Gas 14.57M in five transactions of block 26,501,767 (`AggregatorLib` 4.51M, `PropAmmReference` 1.78M,
+   `BlockReference` 2.50M, the hook 5.67M, `initializePool` 0.11M), 0.0014 ETH at 0.096 gwei; forge's estimate of
+   19.8M is a limit. It printed `v3Config` with `edgeBps` 4, `premiumGas` 1300000 and `swapGasReserve` 3831746.
+
+   The first vault 2.1 hook:
 
        export LIVE_TAG=v21
        python3 script/aggregator_run.py deploy --broadcast --max-base-fee 0.3gwei --tip 0.05gwei --max-fee 0.4gwei \
@@ -279,9 +291,9 @@ With 500, a swap of one dollar does not try the makers at 0.2 to 0.5 gwei (fork:
 Rehearsal on an anvil fork, with no keystore:
 
     anvil --fork-url <RPC> --port 8546 --block-base-fee-per-gas 250000000
-    export LIVE_RPC=http://127.0.0.1:8546 LIVE_TAG=v21 LIVE_PRIVATE_KEY=<an anvil key> \
+    export LIVE_RPC=http://127.0.0.1:8546 LIVE_TAG=final LIVE_PRIVATE_KEY=<an anvil key> \
            LIVE_DIR=<scratch dir>/live LIVE_BROADCAST_DIR=<scratch dir>/bc
-    python3 script/aggregator_run.py deploy --broadcast --max-base-fee 5gwei --env EDGE_BPS=10000
+    python3 script/aggregator_run.py deploy --broadcast --max-base-fee 5gwei
 
 With `LIVE_RPC` set no other node is read or written, and `LIVE_PRIVATE_KEY` replaces the keystore.
 

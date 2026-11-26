@@ -1,0 +1,8 @@
+sent WETH->USDC 0x218c122fa93a529303f021d5f7db6979789821bce07095dcef9df1f2813bab94 nonce 167 after block 26501771
+  #0 filled    titan      block 26501773 idx 163 waited 1 gas 300832 (estimate 4333636) path v3 makers before ['Tempest'] nearest update 67 vs v3 -5.0 bps
+
+1 swaps
+builder        n filled reverted gas filled gas reverted makers before (median)
+titan          1      1        0     300832            -                      1
+blocks passed while a swap waited, by builder: {'titan': 1}
+spent 0.000055 ETH

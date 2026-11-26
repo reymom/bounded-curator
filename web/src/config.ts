@@ -3,8 +3,8 @@ export type Address = `0x${string}`
 
 export const config = {
   chainId: 1,
-  // The hook of the pool. The final hook is swapped in here and nowhere else.
-  hook: '0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888' as Address,
+  // The hook of the pool, the final deployment.
+  hook: '0x7e8372eedA9938b8f851abBf436af788E77CE888' as Address,
   // Public RPCs that answer from a browser (CORS) for eth_blockNumber, eth_call and eth_call with a state override.
   // Tried in this order by the fallback transport. `?rpc=https://a,https://b` in the page URL replaces the list.
   rpcs: [
@@ -20,7 +20,7 @@ export const config = {
   currency1: { symbol: 'WETH', address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' as Address, decimals: 18 },
   etherscan: 'https://etherscan.io',
   github: 'https://github.com/reymom/bounded-curator',
-  referenceContract: '0xF7372E7D53711f837579a5a917a7E7cB33bF3195' as Address,
+  referenceContract: '0xC46d04905567e8756406e8A588AA8259025E568e' as Address,
 } as const
 
 export const swapConfig = {

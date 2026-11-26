@@ -58,6 +58,8 @@ The two swaps that took v3 are the fallback at work: the builder placed two upda
 
 In the $10,000 swap, the updates of four makers sit at positions 14 to 17 of the block, directly before the swap at 18. At the parent block, v3 0.05% was the best of Uniswap's three pools for that input (v3 0.01% paid 5.924251 WETH and v4's hookless pool 5.912702), so the makers' path beat the best Uniswap price by 9.48 bps, about $9.47 at 1,684.70 USD/ETH. At that block's gas price of 0.097 gwei, the attempt's extra gas over a direct v3 swap, about 1.5M, cost about $0.25 (inferred from the measured gas).
 
+The final hook, this repository's code with the production gate, was deployed at block [26,501,767](https://etherscan.io/block/26501767). Its first swap sold 0.0006 WETH from the public mempool with the gas limit returned by `eth_estimateGas` (4,333,636). The gate sent it to v3, and it paid exactly the v3 quote taken inside the transaction, 1.020468 USDC, with 300,832 gas: [`0x218c122f…3bab94`](https://etherscan.io/tx/0x218c122fa93a529303f021d5f7db6979789821bce07095dcef9df1f2813bab94), block [26,501,773](https://etherscan.io/block/26501773), Titan.
+
 ## Scorecard
 
 Nothing in this section is a mainnet receipt: each number is measured on a fork or simulated with Titan's state. The scorecard takes the state overrides that Titan expects for the block it is building, forks mainnet at the parent block, applies them, and runs the same swap through the deployed vault 2.1 bytecode and through Uniswap v3 0.05%, v3 0.01% and v4's hookless native ETH/USDC pool, all via the Universal Router, with the gas of each route counted cold.
@@ -90,9 +92,9 @@ The last figure is a counterfactual. In the 12 hours of the same night (blocks 2
 
 ## Limits
 
-Gas is the first limit. A fill on mainnet used 1.56M to 1.68M gas and a fallback 0.9M to 1.3M, against roughly 150k for a v3 swap, so at 0.34 gwei the attempt costs about $0.85 more than v3, and the maker improvement pays for it from about $2,000 to $3,000 of input (inferred from the measured gas, not measured as a break-even). At 5 gwei the fork scorecard only shows a gain at $50,000. The estimate a wallet shows is about 6.4M gas, because the reserve is 5,805,555 (the 3,755,555 the reference needs to read, plus 2,050,000 for the rest of the path) and `eth_estimateGas` returns the lowest limit that succeeds. Only the gas used is paid.
+Gas is the first limit. A fill on mainnet used 1.56M to 1.68M gas and a fallback 0.9M to 1.3M, against roughly 150k for a v3 swap, so at 0.34 gwei the attempt costs about $0.85 more than v3, and the maker improvement pays for it from about $2,000 to $3,000 of input (inferred from the measured gas, not measured as a break-even). At 5 gwei the fork scorecard only shows a gain at $50,000. The estimate a wallet shows for the final hook is about 4.3M gas, because the reserve is 3,831,746 (the 2,231,746 the reference needs to read, plus 1,600,000 for the rest of the path) and `eth_estimateGas` returns the lowest limit that succeeds; the first vault 2.1 hook, with a reserve of 5,805,555, showed about 6.4M. Only the gas used is paid.
 
-The makers' prices arrive only from cooperating builders. The three that placed them in the tests built 77% of the blocks of one 8-hour window, and a builder can stop at any time; Eureka placed none in two tries. The mainnet vault 2.1 uses a demo gate, `EDGE_BPS` 10,000, so that swaps of $1 try the makers, while the production value is 4, which sends a swap below roughly 0.65 ETH at 0.2 gwei to the baseline. The mainnet evidence at size is three Titan bundles, two of $1,000 and one of $10,000, and no public-mempool swap above a few dollars. A router does not see the price by itself: a plain simulation, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output at more gas, so a router has to simulate with Titan's public state overrides to see the maker price, which is what the Swap page does. Also, the dust sale is visible in the code and anyone can copy it, so there is no moat.
+The makers' prices arrive only from cooperating builders. The three that placed them in the tests built 77% of the blocks of one 8-hour window, and a builder can stop at any time; Eureka placed none in two tries. The first vault 2.1 hook on mainnet used a demo gate, `EDGE_BPS` 10,000, so that swaps of $1 would try the makers. The final hook uses the production value 4, which sends a swap below roughly 0.65 ETH at 0.2 gwei to the baseline, as its first $1 swap did. The mainnet evidence at size is three Titan bundles through the first hook, two of $1,000 and one of $10,000, and no public-mempool swap above a few dollars. A router does not see the price by itself: a plain simulation, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output at more gas, so a router has to simulate with Titan's public state overrides to see the maker price, which is what the Swap page does. Also, the dust sale is visible in the code and anyone can copy it, so there is no moat.
 
 ## History
 
@@ -108,11 +110,15 @@ Ethereum mainnet.
 
 | What | Address |
 |---|---|
-| Vault 2.1 hook, `AggregatorVaultHook` (pool `0x843064e1…4ff407`, USDC/WETH, fee 500; built from commit 5e9f939, before the v4 baseline and the any-pair version, with the demo gate `EDGE_BPS` 10000) | [`0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888`](https://etherscan.io/address/0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888) |
-| Vault 2.1 `AggregatorLib` | [`0x8d8109d44b35ca8b483fd52ad424f80bec9a0458`](https://etherscan.io/address/0x8d8109d44b35ca8b483fd52ad424f80bec9a0458) |
+| Vault 2.1 hook, final, `AggregatorVaultHook` (pool `0xd55495c9…fe0554`, USDC/WETH, fee 500; built from commit b68aec3, production gate `EDGE_BPS` 4) | [`0x7e8372eedA9938b8f851abBf436af788E77CE888`](https://etherscan.io/address/0x7e8372eedA9938b8f851abBf436af788E77CE888) |
+| Final `AggregatorLib` | [`0xb4B46C50E6285752363B1D960a64295ED8bf6ce8`](https://etherscan.io/address/0xb4B46C50E6285752363B1D960a64295ED8bf6ce8) |
+| Final `PropAmmReference` (five makers, quorum 3) | [`0xC46d04905567e8756406e8A588AA8259025E568e`](https://etherscan.io/address/0xC46d04905567e8756406e8A588AA8259025E568e) |
+| Final `BlockReference` | [`0x25716d5D22B6A0a934B6A90D514d2A54A62aE38D`](https://etherscan.io/address/0x25716d5D22B6A0a934B6A90D514d2A54A62aE38D) |
+| Vault 2.1 hook, first, `AggregatorVaultHook` (pool `0x843064e1…4ff407`, USDC/WETH, fee 500; built from commit 5e9f939, before the v4 baseline and the any-pair version, with the demo gate `EDGE_BPS` 10000) | [`0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888`](https://etherscan.io/address/0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888) |
+| First vault 2.1 `AggregatorLib` | [`0x8d8109d44b35ca8b483fd52ad424f80bec9a0458`](https://etherscan.io/address/0x8d8109d44b35ca8b483fd52ad424f80bec9a0458) |
 | Vault 2 hook, `AggregatorVaultHook` | [`0xE5cdD7431Cf1395AE287c2BE1876b76d14322888`](https://etherscan.io/address/0xE5cdD7431Cf1395AE287c2BE1876b76d14322888) |
-| `PropAmmReference` (five makers, quorum 3), shared by vaults 2 and 2.1 | [`0xF7372E7D53711f837579a5a917a7E7cB33bF3195`](https://etherscan.io/address/0xF7372E7D53711f837579a5a917a7E7cB33bF3195) |
-| `BlockReference`, shared | [`0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024`](https://etherscan.io/address/0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024) |
+| `PropAmmReference` (five makers, quorum 3), shared by vault 2 and the first vault 2.1 hook | [`0xF7372E7D53711f837579a5a917a7E7cB33bF3195`](https://etherscan.io/address/0xF7372E7D53711f837579a5a917a7E7cB33bF3195) |
+| `BlockReference`, shared by the same two | [`0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024`](https://etherscan.io/address/0x7F5fF16b91007E393aC4dF2d3fd747fF1a61f024) |
 | Vault 1 hook, `CuratedVaultHook` | [`0x21d478D40e5DF9b22AEf0559F82eA0F5f6c66800`](https://etherscan.io/address/0x21d478D40e5DF9b22AEf0559F82eA0F5f6c66800) |
 | Vault 1 `RebalanceHelper` | [`0xf89cBe92A34efbAaE3855e76d609b845AA7C90Ba`](https://etherscan.io/address/0xf89cBe92A34efbAaE3855e76d609b845AA7C90Ba) |
 | `UnlockProbe` (dust sales inside `PoolManager.unlock`) | [`0xA3Fe41551ed96aC6593D7Aca66b7c8BA8eF9681f`](https://etherscan.io/address/0xA3Fe41551ed96aC6593D7Aca66b7c8BA8eF9681f) |
@@ -121,7 +127,7 @@ Ethereum mainnet.
 
 ## Repository
 
-`src/` has the contracts: `AggregatorVaultHook` with `AggregatorLib` (vaults 2 and 2.1), `CuratedVaultHook` and `RecenteringVaultHook` (vault 1), `PropAmmReference` and `BlockReference` (the reference), `periphery/` and `probe/`. `test/` has the unit, fuzz, invariant and fork tests, with the Titan fixtures under `test/fixtures/`. `script/` has the deployment, the live runs, the scorecard and the probes, documented in `script/README.md`, and `script/demo/run.sh` prints a three-scene demo on forks. `keeper/` is the Rust service that submits the signed intents of vault 1; its `anvil1.keystore.json` is Anvil's public test account. `web/` is the site, with three pages (Home, Results, Swap), and `broadcast/` and `broadcast-v21/` hold Foundry's deployment records.
+`src/` has the contracts: `AggregatorVaultHook` with `AggregatorLib` (vaults 2 and 2.1), `CuratedVaultHook` and `RecenteringVaultHook` (vault 1), `PropAmmReference` and `BlockReference` (the reference), `periphery/` and `probe/`. `test/` has the unit, fuzz, invariant and fork tests, with the Titan fixtures under `test/fixtures/`. `script/` has the deployment, the live runs, the scorecard and the probes, documented in `script/README.md`, and `script/demo/run.sh` prints a three-scene demo on forks. `keeper/` is the Rust service that submits the signed intents of vault 1; its `anvil1.keystore.json` is Anvil's public test account. `web/` is the site, with three pages (Home, Results, Swap), and `broadcast/`, `broadcast-v21/` and `broadcast-final/` hold Foundry's deployment records.
 
 ```
 git submodule update --init --recursive
