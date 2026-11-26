@@ -48,40 +48,43 @@ Vault 2.1 was tested with six public-mempool swaps of 1 USDC and 0.0006 WETH in 
 | [`0xa303c5e4…4a9a43`](https://etherscan.io/tx/0xa303c5e41641e3f7e69da4907bf72c8f1a4c10be00c82bdd835f7721484a9a43) | [26,493,915](https://etherscan.io/block/26493915) | Titan | makers | +7.15 bps | 1,596,424 | 6,450,516 |
 | [`0x7ccd4843…80570b`](https://etherscan.io/tx/0x7ccd484360091e22ff1cfd4e73250ace9315d99eb3f7805ea4913d16a580570b) | [26,493,916](https://etherscan.io/block/26493916) | Quasar | makers | +0.50 bps | 1,562,559 | 6,489,646 |
 
-The two swaps that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second. A $1 swap uses more gas than it gains, so this table shows the mechanism and no economic result. For a realistic size I sent two swaps of $1,000 through the vault 2.1 pool with the input borrowed from the PoolManager inside one `unlock` and sold back on v3 in the same transaction, reverting unless the first leg paid more than the v3 quote. These two were Titan bundles, not public-mempool swaps, retried each block so that a stale block cost nothing.
+The two swaps that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second. A $1 swap uses more gas than it gains, so this table shows the mechanism and no economic result. For realistic sizes I sent two swaps of $1,000 and one of $10,000 through the vault 2.1 pool with the input borrowed from the PoolManager inside one `unlock` and sold back on v3 in the same transaction, reverting unless the first leg paid more than the v3 quote. These three were Titan bundles, not public-mempool swaps, retried each block so that a stale block cost nothing.
 
 | Direction | Size | Transaction | Block, builder | First leg against the v3 quote | Round trip | Gas |
 |---|---|---|---|---|---|---|
 | WETH in | 0.5948 WETH (about $1,000) | [`0xeec6db0d…c9e856`](https://etherscan.io/tx/0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856) | [26,494,103](https://etherscan.io/block/26494103), Titan | +3.53 bps (998.778 against 998.425 USDC) | lost 6.9 bps | 1,681,620 |
 | USDC in | 1,000 USDC | [`0x5c243f2d…b6e115`](https://etherscan.io/tx/0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115) | [26,494,104](https://etherscan.io/block/26494104), Titan | +5.63 bps (0.595721 against 0.595385 WETH) | lost 4.8 bps | 1,674,778 |
+| USDC in | 10,000 USDC | [`0x74c10cc3…f6bd42`](https://etherscan.io/tx/0x74c10cc39f6749915e0d79e451b960e97c977dec57b76935d409952d3af6bd42) | [26,495,331](https://etherscan.io/block/26495331), Titan | +9.48 bps (5.933831 against 5.928212 WETH) | lost 5.2 bps | 1,821,852 |
+
+In the $10,000 swap, the updates of four makers sit at positions 14 to 17 of the block, directly before the swap at 18. At the parent block, v3 0.05% was the best of Uniswap's three pools for that input (v3 0.01% paid 5.924251 WETH and v4's hookless pool 5.912702), so the makers' path beat the best Uniswap price by 9.48 bps, about $9.47 at 1,684.70 USD/ETH. At that block's gas price of 0.097 gwei, the attempt's extra gas over a direct v3 swap, about 1.5M, cost about $0.25 (inferred from the measured gas).
 
 ## Size, after gas, across real block states
 
 Nothing in this section is a mainnet receipt: each number is measured on a fork or simulated with Titan's state. The scorecard takes the state overrides that Titan expects for the block it is building, forks mainnet at the parent block, applies them, and runs the same swap through the deployed vault 2.1 bytecode and through Uniswap v3 0.05%, v3 0.01% and v4's hookless native ETH/USDC pool, all via the Universal Router, with the gas of each route counted cold.
 
-<!-- numbers: scorecard batch of 25 Nov evening -->
-Measured on a fork, 6 states between 18:27 and 18:51 UTC on 25 Nov (base fee 0.25 to 0.40 gwei), the hook against the best Uniswap alternative chosen after gas, median in bps, USDC in / WETH in:
+<!-- numbers: scorecard of the night of 25 to 26 Nov, 171 states -->
+Measured on a fork, 171 states between 18:27 UTC on 25 Nov and 05:54 UTC on 26 Nov (base fee 0.04 to 0.40 gwei, ETH 1,676 to 1,710 USD), the hook against the best Uniswap alternative chosen after gas. Median in bps, USDC in / WETH in, and in brackets the share of states in which the hook pays more:
 
 | Size | Maker path filled | Before gas | After gas, base fee | After gas, 1 gwei | After gas, 5 gwei |
 |---|---|---|---|---|---|
-| $1,000 | 4/6, 3/6 | +1.05, +0.36 | -7.29, -6.48 | -25.40, -26.48 | -136.93, -139.56 |
-| $10,000 | 5/6, 4/6 | +9.01, +2.11 | +8.24, +1.40 | +6.41, -0.27 | -4.82, -9.58 |
-| $50,000 | 5/6, 5/6 | +17.93, +10.80 | +17.78, +10.65 | +17.41, +10.32 | +15.20, +8.37 |
+| $1,000 | 78%, 74% | +0.82, +0.61 | -1.29, -1.53 | -26.97, -27.77 | -138.03, -142.36 |
+| $10,000 | 87%, 82% | +5.33, +5.02 | +4.98, +4.84 (87%, 81%) | +2.47, +2.15 (68%, 65%) | -8.52, -9.09 |
+| $50,000 | 93%, 93% | +11.35, +12.26 | +11.29, +12.23 (93%, 93%) | +10.80, +11.67 (92%, 92%) | +8.56, +9.39 (89%, 87%) |
 
-None of the 36 hook swaps reverted. With the production gate, the $1,000 swaps go to Uniswap at every gas price, the $10,000 swaps through the hook at the base fee and at 1 gwei but not at 5 gwei, and the $50,000 swaps through it at all three. Six states test the pipeline and say little about a distribution.
+None of the 1,026 hook swaps reverted. When the makers did not fill, the hook paid the v3 output plus its own overhead: the worst state after gas at the base fee is -1.17 bps at $10,000 and -0.13 bps at $50,000. With the production gate, the $10,000 swaps go through the hook at the base fee and at 1 gwei and to Uniswap at 5 gwei, and the $50,000 swaps through the hook at all three, for a mean gain of about $5 per $10,000 swap and $56 per $50,000 swap at the base fee. At $1,000 the gate is too loose: at the base fee it sends 143 of 171 swaps to the hook, which then loses 0.5 to 0.65 bps on average, so `EDGE_BPS` 4 is too low for small swaps. Part of that loss is the live hook's baseline, v3 0.05% only, which is not Uniswap's best pool for most small swaps (v3 0.01% is). The states were taken every few minutes over one night, so they are not independent draws of a market.
 
-Simulated with Titan's state, the quote of the maker path against v3 0.05% was sampled every 5 minutes over 8 hours (96 samples per size). The median is +3.4 to +4.6 bps at $170 to $1,000, +5.6 to +6.4 bps at $10,000 and +14.4 to +15.0 bps at $50,000, negative in 17% to 29% of the samples below $1,000 and never at $50,000. This is a quote, and my own $1 fills came out below it because the dust is half of a $1 swap.
+Simulated with Titan's state, the quote of the maker path was sampled every 5 minutes over 12 hours of the same night (144 samples per size) against the best of v3 0.05%, v3 0.01% and v4's hookless pool. The median is +0.09 / -0.86 bps at $170 (USDC in / WETH in), +1.29 / +0.35 at $1,000, +6.28 / +4.78 at $10,000 and +13.11 / +12.16 at $50,000. The maker path loses to Uniswap's best pool in 48% to 60% of the samples at $170, 11% to 14% at $10,000 and 3% to 7% at $50,000. v3 0.01% is Uniswap's best pool for most swaps of $1,000 and below, and v3 0.05% in every sample from $10,000. This is a quote, and my own $1 fills came out below it because the dust is half of a $1 swap.
 
-For the other pairs, both sources are before gas and after fees. The simulated column is a survey of five snapshots over 20 minutes, the best single maker against the best single Uniswap pool. The fork column runs the hook with Titan's overrides for block 26,493,826 against the better of v3 and the hookless v4 pool of the pair.
+For the other pairs, both sources are before gas and after fees. The simulated column is the median of 72 snapshots over 12 hours of the same night, the best single maker against the best single Uniswap pool. The fork column runs the hook with Titan's overrides for one block, 26,493,826, against the better of v3 and the hookless v4 pool of the pair, so it can differ a lot from the median, as the USDT row shows.
 
 | Pair, sold token | $1,000 simulated | $1,000 fork | $10,000 simulated | $10,000 fork |
 |---|---|---|---|---|
-| WETH/USDT, WETH | +11.0 | +29 | +17.0 | +34 |
-| WETH/USDT, USDT | -1.8 | 0 (Uniswap fills) | -0.1 | 0 (Uniswap fills) |
-| USDC/WBTC, WBTC | +23.0 | +46 | +43.4 | +47 |
-| USDC/WBTC, USDC | +2.2 | +9 | +19.6 | +11 |
-| USDC/cbBTC, cbBTC | +49.7 | +48 | +61.9 | +56 |
-| USDC/cbBTC, USDC | +21.4 | +20 | +30.3 | +29 |
+| WETH/USDT, WETH | +3.4 | +29 | +8.7 | +34 |
+| WETH/USDT, USDT | +4.5 | 0 (Uniswap fills) | +9.5 | 0 (Uniswap fills) |
+| USDC/WBTC, WBTC | +10.6 | +46 | +33.3 | +47 |
+| USDC/WBTC, USDC | +12.4 | +9 | +29.9 | +11 |
+| USDC/cbBTC, cbBTC | +38.1 | +48 | +55.2 | +56 |
+| USDC/cbBTC, USDC | +33.3 | +20 | +41.8 | +29 |
 
 The last figure is a counterfactual. In an 8-hour window of the night of 24 to 25 November (blocks 26,488,100 to 26,490,500, 7,370 real ETH/USDC swaps on Uniswap), a router that sent a swap through the hook only when its expected value was positive would have given the swappers of the v3 0.05% pool about $3,064 more on $5.36M of routed volume, 5.7 bps. It takes the nearest 5-minute simulated edge for each swap and assumes that a swap lands with the makers' updates with probability 0.773, the share of blocks built by Titan, Quasar and BuilderNet in that window (1,855 of 2,401). The same model gives $2,008 at 1 gwei and $411 at 5 gwei, and $1,937 at a probability of 0.5. It is an upper bound: the edge is sampled, and the replay does not check that the makers' depth absorbs the flow.
 
@@ -89,7 +92,7 @@ The last figure is a counterfactual. In an 8-hour window of the night of 24 to 2
 
 Gas is the first limit. A fill on mainnet used 1.56M to 1.68M gas and a fallback 0.9M to 1.3M, against roughly 150k for a v3 swap, so at 0.34 gwei the attempt costs about $0.85 more than v3, and the maker improvement pays for it from about $2,000 to $3,000 of input (inferred from the measured gas, not measured as a break-even). At 5 gwei the fork scorecard only shows a gain at $50,000. The estimate a wallet shows is about 6.4M gas, because the reserve is 5,805,555 (the 3,755,555 the reference needs to read, plus 2,050,000 for the rest of the path) and `eth_estimateGas` returns the lowest limit that succeeds. Only the gas used is paid.
 
-The makers' prices arrive only from cooperating builders. The three that placed them in the tests built 77% of the blocks of one 8-hour window, and a builder can stop at any time; Eureka placed none in two tries. The mainnet vault 2.1 uses a demo gate, `EDGE_BPS` 10,000, so that swaps of $1 try the makers, while the production value is 4, which sends a swap below roughly 0.65 ETH at 0.2 gwei to the baseline. The mainnet evidence at size is two $1,000 Titan bundles, and no public-mempool swap above a few dollars. A router does not see the price by itself: a plain simulation, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output at more gas, so a router has to simulate with Titan's public state overrides to see the maker price, which is what the Swap page does. Also, the dust sale is visible in the code and anyone can copy it, so there is no moat.
+The makers' prices arrive only from cooperating builders. The three that placed them in the tests built 77% of the blocks of one 8-hour window, and a builder can stop at any time; Eureka placed none in two tries. The mainnet vault 2.1 uses a demo gate, `EDGE_BPS` 10,000, so that swaps of $1 try the makers, while the production value is 4, which sends a swap below roughly 0.65 ETH at 0.2 gwei to the baseline. The mainnet evidence at size is three Titan bundles, two of $1,000 and one of $10,000, and no public-mempool swap above a few dollars. A router does not see the price by itself: a plain simulation, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output at more gas, so a router has to simulate with Titan's public state overrides to see the maker price, which is what the Swap page does. Also, the dust sale is visible in the code and anyone can copy it, so there is no moat.
 
 ## The path that led here
 
