@@ -1,10 +1,10 @@
 // Quotes one WETH->USDC swap the way the page does, from the makers and Uniswap v3 on the chain RPC.
 // Run: npx tsx scripts/check-quote.ts 0.6 [0xhook]
 import { quoteAll, bpsOver } from '../src/lib/swapQuote.ts'
-import { VAULT_2_HOOK } from '../src/config.ts'
+import { config } from '../src/config.ts'
 
 const weth = Number(process.argv[2] ?? '0.6')
-const hook = (process.argv[3] ?? VAULT_2_HOOK) as `0x${string}`
+const hook = (process.argv[3] ?? config.hook) as `0x${string}`
 const q = await quoteAll({ hook, zeroForOne: false, amountIn: BigInt(Math.round(weth * 1e18)) })
 const f = (x: bigint | null) => (x === null ? '-' : (Number(x) / 1e6).toFixed(8))
 console.log(`target ${q.target} head ${q.head} makers ${q.makers.join(', ')}`)
