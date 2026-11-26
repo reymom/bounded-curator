@@ -22,47 +22,22 @@ export function Reveal({ children, className = '', id }: { children: ReactNode; 
   )
 }
 
-export function SectionHead({ num, eyebrow, title, badge }: { num: string; eyebrow: string; title: ReactNode; badge?: ReactNode }) {
+export function SectionHead({ title, right }: { title: ReactNode; right?: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-3 flex-wrap">
-      <div>
-        <div className="flex items-baseline gap-3">
-          <span className="sect-num">{num}</span>
-          <span className="eyebrow">{eyebrow}</span>
-        </div>
-        <h2 className="font-bold tracking-tight text-[26px] sm:text-[34px] leading-tight mt-1">{title}</h2>
-      </div>
-      {badge}
+    <div className="flex items-baseline justify-between gap-3 flex-wrap">
+      <h2 className="font-bold tracking-tight text-[26px] sm:text-[32px] leading-tight">{title}</h2>
+      {right}
     </div>
   )
 }
 
-// Small sparkline. `values` is a cumulative series; flat when there is no history.
-export function Spark({ values, color }: { values: number[]; color: string }) {
-  const W = 92, H = 30
-  const pts = values.length >= 2 ? values : [0, values[0] ?? 0]
-  const max = Math.max(...pts, 1)
-  const min = Math.min(...pts, 0)
-  const span = max - min || 1
-  const step = W / (pts.length - 1)
-  const coords = pts.map((v, i) => `${(i * step).toFixed(1)},${(H - 3 - ((v - min) / span) * (H - 6)).toFixed(1)}`)
-  const line = coords.join(' ')
-  const last = coords[coords.length - 1].split(',')
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="absolute bottom-4 right-4 w-[38%] h-[30px] opacity-80" aria-hidden="true">
-      <polyline points={`0,${H} ${line} ${W},${H}`} fill={color} opacity="0.12" stroke="none" />
-      <polyline points={line} fill="none" stroke={color} strokeWidth="1.6" />
-      <circle cx={last[0]} cy={last[1]} r="2" fill={color} />
-    </svg>
-  )
-}
-
-export function Loading({ label = 'reading mainnet' }: { label?: string }) {
-  return (
-    <div className="flex items-center gap-2 mono text-[11px] mut py-6 justify-center">
-      <span className="dot dotpulse" /> {label} <span className="blink" />
-    </div>
-  )
+// Where a live number comes from: a small dot with a tooltip when live, a grey label when it is the committed snapshot.
+export function Source({ live, block }: { live: boolean; block: number | null }) {
+  if (block === null) return null
+  const text = (live ? 'live, block ' : 'snapshot, block ') + block.toLocaleString('en-US')
+  return live
+    ? <span className="inline-flex items-center gap-1.5 mono text-[10.5px] mut" title={text}><i className="dot" /> {text}</span>
+    : <span className="mono text-[10.5px] dim" title="The live read failed, so this is the last saved quote">{text}</span>
 }
 
 export function useTheme(): [string, () => void] {

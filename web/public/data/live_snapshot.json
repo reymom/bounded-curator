@@ -1,0 +1,96 @@
+{
+ "block": 26500203,
+ "at": 1795706112416,
+ "target": 26500204,
+ "makers": [
+  "Bebop",
+  "ElZorro",
+  "Fermi",
+  "FluxPool",
+  "Goliath",
+  "Jolt",
+  "Kaliber",
+  "Kipseli",
+  "Metric",
+  "Stelaxis",
+  "TaurusFi",
+  "Tempest"
+ ],
+ "baseFeeGwei": 0.412230179,
+ "ethUsd": 1676.786719,
+ "extraGasUsd": 1.162592137902289,
+ "rows": [
+  {
+   "dir": "usdc",
+   "usd": 1000,
+   "alt": "Uniswap v3 0.01%",
+   "uniswap": 0.5959852985767012,
+   "makers": 0.5961647260205124,
+   "bps": 3.01,
+   "diffUsd": 0.3008615548067155,
+   "afterUsd": -0.8617305830955735,
+   "afterBps": -8.622994995281323,
+   "gate": false
+  },
+  {
+   "dir": "usdc",
+   "usd": 10000,
+   "alt": "Uniswap v3 0.05%",
+   "uniswap": 5.9563501782217,
+   "makers": 5.961557811922888,
+   "bps": 8.742,
+   "diffUsd": 8.732091027568458,
+   "afterUsd": 7.5694988896661695,
+   "afterBps": 7.578950695668349,
+   "gate": true
+  },
+  {
+   "dir": "usdc",
+   "usd": 50000,
+   "alt": "Uniswap v3 0.05%",
+   "uniswap": 29.756511215735422,
+   "makers": 29.805787214124194,
+   "bps": 16.559,
+   "diffUsd": 82.62533966376213,
+   "afterUsd": 81.46274752585984,
+   "afterBps": 16.326730229914688,
+   "gate": true
+  },
+  {
+   "dir": "weth",
+   "usd": 1000,
+   "alt": "Uniswap v3 0.01%",
+   "uniswap": 1000.157738,
+   "makers": 1000.075838,
+   "bps": -0.818,
+   "diffUsd": -0.08190000000001874,
+   "afterUsd": -1.2444921379023077,
+   "afterBps": -12.44295865161129,
+   "gate": false
+  },
+  {
+   "dir": "weth",
+   "usd": 10000,
+   "alt": "Uniswap v3 0.05%",
+   "uniswap": 9998.234841,
+   "makers": 10000.604167,
+   "bps": 2.369,
+   "diffUsd": 2.369326000000001,
+   "afterUsd": 1.206733862097712,
+   "afterBps": 1.206946907417327,
+   "gate": true
+  },
+  {
+   "dir": "weth",
+   "usd": 50000,
+   "alt": "Uniswap v3 0.05%",
+   "uniswap": 49948.874396,
+   "makers": 49999.658554,
+   "bps": 10.167,
+   "diffUsd": 50.78415800000221,
+   "afterUsd": 49.62156586209992,
+   "afterBps": 9.934471289321728,
+   "gate": true
+  }
+ ]
+}

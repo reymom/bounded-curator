@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createWalletClient, custom, encodeFunctionData, formatUnits, parseAbi, parseUnits, type Hex } from 'viem'
 import { mainnet } from 'viem/chains'
 import { config, swapConfig, selectedHook, type Address } from '../config'
-import { client } from '../lib/rpc'
+import { client, rpcRaw } from '../lib/rpc'
+import { loadSnapshot, type Snapshot } from '../lib/snapshot'
 import { fmt, money, shortAddr } from '../lib/format'
-import { bpsOver, quoteAll, rpcRaw, type MakerState, type Quotes } from '../lib/swapQuote'
+import { bpsOver, quoteAll, type MakerState, type Quotes } from '../lib/swapQuote'
 import { encodeSwapCalldata, poolKeyFor } from '../lib/swapEncode'
-import { SectionHead, Reveal } from './ui'
+import { MiniBlock } from './BlockAnimation'
+import { SectionHead, Reveal, Source } from './ui'
 
 type Eip1193 = { request: (a: { method: string; params?: unknown[] }) => Promise<unknown>; on?: (e: string, f: (...a: unknown[]) => void) => void; removeListener?: (e: string, f: (...a: unknown[]) => void) => void }
 const getEth = (): Eip1193 | undefined => (window as unknown as { ethereum?: Eip1193 }).ethereum
@@ -27,9 +29,12 @@ const USDC: Token = config.currency0
 const WETH: Token = config.currency1
 
 const MAX_UINT256 = 2n ** 256n - 1n
+// A short reason for the page; the full error goes to the console.
 const errText = (e: unknown): string => {
+  console.debug('wallet', e)
   const m = (e as { shortMessage?: string; message?: string })
-  return (m.shortMessage ?? m.message ?? String(e)).split('\n')[0].slice(0, 220)
+  const first = (m.shortMessage ?? m.message ?? '').split('\n')[0]
+  return /reject|denied|cancel/i.test(first) ? 'rejected in the wallet' : 'the wallet returned an error'
 }
 
 function parseAmount(s: string, decimals: number): bigint | null {
@@ -39,7 +44,7 @@ function parseAmount(s: string, decimals: number): bigint | null {
 
 type Wallet = { account: Address; chainId: number }
 type Funds = { balance: bigint; erc20Allowance: bigint; permitAmount: bigint; permitExpiry: number }
-type GasEst = { state: 'none' } | { state: 'busy' } | { state: 'ok'; gas: bigint; withMakers: boolean } | { state: 'fail'; message: string }
+type GasEst = { state: 'none' } | { state: 'busy' } | { state: 'ok'; gas: bigint; withMakers: boolean } | { state: 'fail' }
 
 export function SwapPage() {
   const hook = useMemo(() => selectedHook(), [])
@@ -50,6 +55,8 @@ export function SwapPage() {
   const [quoteBusy, setQuoteBusy] = useState(false)
   const [quoteErr, setQuoteErr] = useState<string | null>(null)
   const [quotedAt, setQuotedAt] = useState<number | null>(null)
+  const [snap, setSnap] = useState<Snapshot | null>(null)
+  useEffect(() => { loadSnapshot().then(setSnap) }, [])
   const [baseFee, setBaseFee] = useState<bigint | null>(null)
   const [wallet, setWallet] = useState<Wallet | null>(null)
   const [funds, setFunds] = useState<Funds | null>(null)
@@ -61,7 +68,6 @@ export function SwapPage() {
   const tIn = zeroForOne ? USDC : WETH
   const tOut = zeroForOne ? WETH : USDC
   const amountIn = parseAmount(amountStr, tIn.decimals)
-  const hookIsPlaceholder = /^0x0+$/.test(hook)
 
   // --- quotes, refreshed when the chain head moves -------------------------------------------------
   const reqId = useRef(0)
@@ -73,7 +79,7 @@ export function SwapPage() {
     try {
       const [q, blk] = await Promise.all([
         quoteAll({ hook, zeroForOne, amountIn }),
-        rpcRaw(config.rpc, 'eth_getBlockByNumber', ['latest', false]),
+        rpcRaw('eth_getBlockByNumber', ['latest', false]),
       ])
       if (id !== reqId.current) return
       lastHead.current = q.head
@@ -83,7 +89,8 @@ export function SwapPage() {
       const bf = (blk.result as { baseFeePerGas?: string } | null)?.baseFeePerGas
       if (bf) setBaseFee(BigInt(bf))
     } catch (e) {
-      if (id === reqId.current) setQuoteErr(errText(e))
+      console.debug('quote failed', e)
+      if (id === reqId.current) setQuoteErr('failed')
     } finally {
       if (id === reqId.current) setQuoteBusy(false)
     }
@@ -98,7 +105,7 @@ export function SwapPage() {
 
   useEffect(() => {
     const iv = setInterval(async () => {
-      const r = await rpcRaw(config.rpc, 'eth_blockNumber', [])
+      const r = await rpcRaw('eth_blockNumber', [])
       const h = BigInt(String(r.result ?? '0x0'))
       if (h > lastHead.current) runQuote()
     }, 4000)
@@ -197,16 +204,16 @@ export function SwapPage() {
     setGas({ state: 'busy' })
     ;(async () => {
       const tx = { from: wallet.account, to: swapConfig.universalRouter, data }
-      let r = await rpcRaw(config.rpc, 'eth_estimateGas', [tx, 'latest'])
+      let r = await rpcRaw('eth_estimateGas', [tx, 'latest'])
       let withMakers = false
       const st = stateForGas.current
       if (r.error && st) {
         const blk = { number: '0x' + st.target.toString(16), time: '0x' + (swapConfig.genesis + swapConfig.slotSeconds * st.slot).toString(16) }
-        const r2 = await rpcRaw(config.rpc, 'eth_estimateGas', [tx, '0x' + (st.target - 1n).toString(16), st.overrides, blk])
+        const r2 = await rpcRaw('eth_estimateGas', [tx, '0x' + (st.target - 1n).toString(16), st.overrides, blk])
         if (!r2.error) { r = r2; withMakers = true }
       }
       if (cancelled) return
-      if (r.error || typeof r.result !== 'string') setGas({ state: 'fail', message: r.error?.message ?? 'no result' })
+      if (r.error || typeof r.result !== 'string') { console.debug('gas estimate failed', r.error?.message); setGas({ state: 'fail' }) }
       else setGas({ state: 'ok', gas: BigInt(r.result), withMakers })
     })()
     return () => { cancelled = true }
@@ -226,7 +233,7 @@ export function SwapPage() {
       setTxMsg(label + (rc.status === 'success' ? ': confirmed. ' : ': reverted on chain. ') + hash)
       await readFunds()
     } catch (e) {
-      setTxMsg(label + ' not sent: ' + errText(e))
+      setTxMsg(label + ' not sent: ' + errText(e) + '.')
     } finally {
       setTxBusy(false)
     }
@@ -244,30 +251,42 @@ export function SwapPage() {
   }
 
   // --- render --------------------------------------------------------------------------------------------
-  const fmtOut = (raw: bigint | null) => (raw === null ? '—' : fmt(Number(formatUnits(raw, tOut.decimals)), tOut.decimals === 6 ? 4 : 6) + ' ' + tOut.symbol)
+  const fmtOut = (raw: bigint | null) => (raw === null ? '-' : fmt(Number(formatUnits(raw, tOut.decimals)), tOut.decimals === 6 ? 4 : 6) + ' ' + tOut.symbol)
   const bpsVs = (raw: bigint | null) => (raw !== null && bestV3 !== null && bestV3 !== 0n ? bpsOver(raw, bestV3) : null)
   const plainFailed = quotes !== null && plain === null
-  const wideNote = (e?: string) => (e ? e.replace(/^execution reverted:?\s*/i, '').slice(0, 140) : '')
+  const sgn = (v: number, d = 1) => (v >= 0 ? '+' : '-') + fmt(Math.abs(v), d)
+  const usdSgn = (v: number) => (v >= 0 ? '+' : '-') + money(Math.abs(v))
 
-  const quoteRows: Array<{ name: string; sub?: string; out: bigint | null; err?: string; vs?: boolean; note?: string }> = quotes
+  // When the live quote is not available (an RPC or Titan failing), show the nearest saved size, labelled.
+  const liveOk = quotes !== null && fresh !== null && bestV3 !== null
+  const noLive = amountIn !== null && !liveOk && (quoteErr !== null || (quotes !== null && fresh === null))
+  const snapRow = (() => {
+    if (!noLive || !snap || amountIn === null) return null
+    const usd = zeroForOne ? Number(formatUnits(amountIn, 6)) : Number(formatUnits(amountIn, 18)) * snap.ethUsd
+    const rows = snap.rows.filter((r) => r.dir === dir)
+    return rows.reduce((m, r) => (Math.abs(Math.log(r.usd / usd)) < Math.abs(Math.log(m.usd / usd)) ? r : m), rows[0]) ?? null
+  })()
+
+  const quoteRows: Array<{ name: string; sub?: string; out: bigint | null; vs?: boolean; note?: string }> = quotes
     ? [
-        { name: 'Uniswap v3 0.05%', out: quotes.v3.out, err: quotes.v3.error },
-        { name: 'Uniswap v3 0.01%', out: quotes.v3Low.out, err: quotes.v3Low.error },
-        { name: 'This pool, plain simulation', sub: 'what a normal wallet sees', out: plain, err: quotes.plain.error, vs: true,
+        { name: 'Uniswap v3 0.05%', out: quotes.v3.out },
+        { name: 'Uniswap v3 0.01%', out: quotes.v3Low.out },
+        { name: 'This pool, plain simulation', sub: 'what a normal wallet sees', out: plain, vs: true,
           note: plainFailed ? 'This pool cannot be quoted without the makers’ state.' : undefined },
-        { name: 'This pool, with the makers’ state for the next block', sub: quotes.makers.length ? quotes.makers.length + ' makers, block ' + String(quotes.target) : undefined, out: fresh, err: quotes.fresh.error, vs: true },
+        { name: 'This pool, with the makers’ state', sub: quotes.makers.length ? quotes.makers.length + ' makers, block ' + String(quotes.target) : undefined, out: fresh, vs: true },
       ]
     : []
 
+  const diffBps = fresh !== null && bestV3 !== null ? bpsVs(fresh) : null
+
   return (
-    <section className="mt-6">
+    <section className="mt-8">
       <Reveal>
-        <SectionHead num="07" eyebrow="Swap" title="Quote and send a swap through the pool" />
-        <p className="mut mt-3 max-w-3xl text-[13.5px]">
-          The makers keep their prices current with updates that only land when the block builder places them in front of a swap. In blocks built by
-          Titan, Quasar or BuilderNet that happens, and when the makers’ price beats Uniswap v3 the swap receives it less 1 bp. In any other block
-          there are no fresh updates and the swap receives Uniswap v3’s price. A plain simulation never includes the updates, so a wallet cannot show
-          the maker price; the fourth line below adds Titan’s state for the next block to the simulation.
+        <SectionHead title="Swap" />
+        <p className="mut mt-3 max-w-3xl text-[14px]">
+          A quote through the pool under the state Titan expects for the next block, against Uniswap v3, and the swap from a browser wallet. A plain simulation never
+          includes the makers’ updates, so a wallet cannot show their price; this quote adds Titan’s state to the simulation. In a block without the updates the swap
+          receives Uniswap v3’s price.
         </p>
       </Reveal>
 
@@ -280,26 +299,25 @@ export function SwapPage() {
           <label className="label block mb-1.5" htmlFor="swap-amount">You pay ({tIn.symbol})</label>
           <input id="swap-amount" type="number" inputMode="decimal" min="0" step="any" value={amountStr} onChange={(e) => setAmountStr(e.target.value)} />
           {amountIn === null && <div className="note c-amber mt-1.5">Enter an amount above zero.</div>}
-          <div className="note mt-1.5">ETH is not supported, WETH only. {zeroForOne ? 'Pool order: USDC is currency0.' : 'Pool order: WETH is currency1.'}</div>
+          <div className="note mt-1.5">WETH only, not ETH.</div>
 
           <label className="label block mt-4 mb-1.5" htmlFor="swap-slip">Slippage against the best v3 quote (%)</label>
           <input id="swap-slip" type="number" inputMode="decimal" min="0" max="50" step="0.1" value={slipStr} onChange={(e) => setSlipStr(e.target.value)} />
-          <div className="note mt-1.5">Minimum received: {minOut === null ? '—' : fmtOut(minOut)}</div>
+          <div className="note mt-1.5">Minimum received: {minOut === null ? '-' : fmtOut(minOut)}</div>
 
           <div className="subcard p-3 mt-4 text-[12px] mut">
             <div className="flex justify-between gap-3"><span>Hook</span><a className="addr" href={config.etherscan + '/address/' + hook} target="_blank" rel="noreferrer">{shortAddr(hook)}</a></div>
-            <div className="flex justify-between gap-3"><span>Pool</span><span className="mono">USDC / WETH, fee 0.05%, spacing 10</span></div>
-            {hookIsPlaceholder && <div className="c-amber mt-1">No hook address is set.</div>}
+            <div className="flex justify-between gap-3"><span>Pool</span><span className="mono">USDC / WETH, fee 0.05%</span></div>
           </div>
 
           <div className="mt-5 grid gap-2">
-            {!getEth() && <div className="note c-amber">No browser wallet found. Quotes work without one.</div>}
+            {!getEth() && <div className="note c-amber">No browser wallet found.</div>}
             {getEth() && !wallet && <button className="btn btn-hot" onClick={connect}>Connect wallet</button>}
             {wallet && !onMainnet && <button className="btn btn-hot" onClick={switchChain}>Switch wallet to Ethereum mainnet</button>}
             {wallet && onMainnet && (
               <>
                 <div className="note">
-                  {shortAddr(wallet.account)} · {tIn.symbol} balance {funds ? fmt(Number(formatUnits(funds.balance, tIn.decimals)), tIn.decimals === 6 ? 2 : 6) : '…'}
+                  {shortAddr(wallet.account)} · {tIn.symbol} balance {funds ? fmt(Number(formatUnits(funds.balance, tIn.decimals)), tIn.decimals === 6 ? 2 : 6) : '...'}
                   {funds && <> · Permit2 allowance {funds.erc20Allowance > 2n ** 200n ? 'unlimited' : fmt(Number(formatUnits(funds.erc20Allowance, tIn.decimals)), 2)}</>}
                 </div>
                 {funds && amountIn !== null && !enoughBalance && <div className="note c-red">Balance is below the amount.</div>}
@@ -307,66 +325,98 @@ export function SwapPage() {
                 {!need20 && needPermit && <button className="btn btn-hot" disabled={txBusy || amountIn === null} onClick={approvePermit}>{funds ? '2. ' : ''}Approve the Universal Router in Permit2 (this amount, 30 min)</button>}
                 {!need20 && !needPermit && (
                   <button className="btn btn-hot" disabled={txBusy || gas.state !== 'ok' || !enoughBalance || minOut === null} onClick={doSwap}>
-                    {gas.state === 'busy' ? 'Estimating gas…' : 'Swap ' + (amountIn === null ? '' : amountStr) + ' ' + tIn.symbol}
+                    {gas.state === 'busy' ? 'Estimating gas' : 'Swap ' + (amountIn === null ? '' : amountStr) + ' ' + tIn.symbol}
                   </button>
                 )}
               </>
             )}
             {gas.state === 'fail' && (
               <div className="note c-red">
-                The gas estimate failed ({wideNote(gas.message)}), so the swap is not offered. This usually means the swap would revert in the current
-                block, for example because the makers’ updates are not in front of it.
+                The gas estimate failed, so the swap is not offered. This usually means the swap would revert in the current block, for example because the makers’
+                updates are not in front of it.
               </div>
             )}
             {txMsg && <div className="note break-all">{txMsg}</div>}
           </div>
         </div>
 
-        <div className="card panelpad min-w-0">
-          <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
-            <span className="label">Quotes for {amountIn === null ? '—' : amountStr + ' ' + tIn.symbol}</span>
-            <span className="label">{quoteBusy ? <span className="c-amber">refreshing…</span> : quotes ? <>block {String(quotes.head)}{quotes.target ? ' · next ' + String(quotes.target) : ''}</> : null}</span>
-          </div>
-          {quoteErr && <div className="note c-red mb-2">Quote failed: {quoteErr}</div>}
-          {!quotes && !quoteErr && amountIn !== null && <div className="mut text-[12.5px]">Loading quotes…</div>}
-          <div className="grid gap-2">
-            {quoteRows.map((r) => {
-              const bps = r.vs ? bpsVs(r.out) : null
-              const usd = r.vs && r.out !== null && bestV3 !== null ? usdOfOut(r.out - bestV3) : null
-              return (
-                <div key={r.name} className="subcard p-3">
-                  <div className="flex justify-between gap-3 flex-wrap">
-                    <div className="min-w-0">
-                      <div className="text-[13px]">{r.name}</div>
-                      {r.sub && <div className="note">{r.sub}</div>}
-                    </div>
-                    <div className="text-right">
-                      <div className="mono text-[14px]">{fmtOut(r.out)}</div>
-                      {bps !== null && <div className={'note ' + (bps >= 0 ? 'c-lime' : 'c-red')}>{(bps >= 0 ? '+' : '') + fmt(bps, 1)} bps{usd !== null ? ' · ' + (usd >= 0 ? '+' : '') + money(usd) : ''} vs best v3</div>}
-                    </div>
-                  </div>
-                  {r.out === null && (r.note || r.err) && <div className="note c-amber mt-1">{r.note ?? wideNote(r.err)}</div>}
+        <div className="min-w-0 grid gap-5">
+          <div className="card panelpad">
+            <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+              <span className="label">Quote for {amountIn === null ? '-' : amountStr + ' ' + tIn.symbol}</span>
+              <span className="inline-flex items-center gap-2">{quoteBusy && <i className="dot dotpulse" title="Refreshing the quote" />}{liveOk && quotes ? <Source live block={Number(quotes.head)} /> : noLive && snap ? <Source live={false} block={snap.block} /> : null}</span>
+            </div>
+            {!quotes && !noLive && amountIn !== null && <div className="min-h-[120px]" />}
+
+            {liveOk && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="subcard p-3"><div className="label mb-1">Uniswap</div><div className="mono text-[15px]">{fmtOut(bestV3)}</div><div className="note">best v3 pool</div></div>
+                <div className="subcard p-3"><div className="label mb-1">With makers</div><div className="mono text-[15px]">{fmtOut(fresh)}</div><div className="note">{quotes && quotes.makers.length ? quotes.makers.length + ' makers, block ' + String(quotes.target) : ''}</div></div>
+                <div className="subcard p-3">
+                  <div className="label mb-1">Difference</div>
+                  <div className={'mono text-[15px] ' + (diffBps !== null && diffBps >= 0 ? 'c-lime' : 'c-red')}>{diffBps === null ? '-' : sgn(diffBps) + ' bps'}</div>
+                  <div className="note">{gainUsd !== null ? usdSgn(gainUsd) : ''}</div>
                 </div>
-              )
-            })}
+                <div className="subcard p-3">
+                  <div className="label mb-1">Gas estimate</div>
+                  <div className="mono text-[15px]">{gas.state === 'ok' ? fmt(Number(gas.gas), 0) : '-'}</div>
+                  <div className="note">{gas.state === 'ok' ? (gasUsd !== null ? money(gasUsd) + ' at the base fee' : '') : gas.state === 'busy' ? 'estimating' : gas.state === 'fail' ? 'estimate failed' : 'connect a wallet and approve'}</div>
+                </div>
+              </div>
+            )}
+
+            {noLive && snapRow && snap && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" style={{ opacity: 0.85 }}>
+                <div className="subcard p-3"><div className="label mb-1">Uniswap</div><div className="mono text-[15px]">{snapRow.uniswap === null ? '-' : fmt(snapRow.uniswap, zeroForOne ? 6 : 2)} {tOut.symbol}</div><div className="note">{snapRow.alt}</div></div>
+                <div className="subcard p-3"><div className="label mb-1">With makers</div><div className="mono text-[15px]">{snapRow.makers === null ? '-' : fmt(snapRow.makers, zeroForOne ? 6 : 2)} {tOut.symbol}</div><div className="note">{snap.makers.length} makers</div></div>
+                <div className="subcard p-3">
+                  <div className="label mb-1">Difference</div>
+                  <div className={'mono text-[15px] ' + ((snapRow.bps ?? 0) >= 0 ? 'c-lime' : 'c-red')}>{snapRow.bps === null ? '-' : sgn(snapRow.bps) + ' bps'}</div>
+                  <div className="note">{snapRow.diffUsd === null ? '' : usdSgn(snapRow.diffUsd)}</div>
+                </div>
+                <div className="subcard p-3"><div className="label mb-1">Saved size</div><div className="mono text-[15px]">{money(snapRow.usd, 0)}</div><div className="note">nearest to your amount</div></div>
+              </div>
+            )}
+
+            {liveOk && quotes && (
+              <div className="mt-4">
+                <MiniBlock updates={quotes.makers.length} names={quotes.makers} k={String(quotes.head) + dir} />
+              </div>
+            )}
+            {liveOk && (
+              <div className="mt-3 grid gap-1">
+                <div className="limit"><span>Net of gas, against the best v3 quote</span><b className={netUsd !== null ? (netUsd >= 0 ? 'c-lime' : 'c-red') : ''}>{netUsd !== null ? usdSgn(netUsd) : '-'}</b></div>
+                <div className="note">
+                  The net subtracts only this swap’s gas, and a v3 swap has its own gas, which is not counted. On mainnet a maker fill used 1.56M to 1.68M gas. The maker price
+                  exists only in blocks where the updates land; in other blocks the output is the v3 price.
+                </div>
+              </div>
+            )}
           </div>
 
-          {quotes && (
-            <div className="mt-4 grid gap-1">
-              <div className="limit"><span>Makers’ state from Titan</span><b>{quotes.state ? quotes.makers.join(', ') : 'unavailable'}</b></div>
-              {quotes.makersError && <div className="note c-amber">{wideNote(quotes.makersError)}</div>}
-              <div className="limit"><span>Difference against the best v3</span><b>{fresh !== null && bestV3 !== null ? (bpsVs(fresh)! >= 0 ? '+' : '') + fmt(bpsVs(fresh)!, 1) + ' bps' + (gainUsd !== null ? ' · ' + (gainUsd >= 0 ? '+' : '') + money(gainUsd) : '') : '—'}</b></div>
-              <div className="limit">
-                <span>Gas estimate</span>
-                <b>
-                  {gas.state === 'ok' ? fmt(Number(gas.gas), 0) + ' gas' + (gas.withMakers ? ' (with the makers’ state)' : '') : gas.state === 'busy' ? 'estimating…' : gas.state === 'fail' ? 'estimate failed' : 'connect a wallet and approve to estimate'}
-                </b>
-              </div>
-              <div className="limit"><span>Gas cost at the current base fee{baseFee !== null ? ' (' + fmt(Number(baseFee) / 1e9, 3) + ' gwei)' : ''}</span><b>{gasUsd !== null ? money(gasUsd) : '—'}</b></div>
-              <div className="limit"><span>Net of gas, against the best v3 quote</span><b className={netUsd !== null ? (netUsd >= 0 ? 'c-lime' : 'c-red') : ''}>{netUsd !== null ? (netUsd >= 0 ? '+' : '') + money(netUsd) : '—'}</b></div>
-              <div className="note mt-1">
-                The net subtracts only this swap’s gas; a v3 swap has its own gas, which is not counted. The maker price exists only in blocks where the
-                updates land; in other blocks the output is the v3 price. The minimum received is set from the best v3 quote.
+          {quotes && !noLive && (
+            <div className="card panelpad">
+              <div className="label mb-3">All quotes</div>
+              <div className="grid gap-2">
+                {quoteRows.map((r) => {
+                  const bps = r.vs ? bpsVs(r.out) : null
+                  const usd = r.vs && r.out !== null && bestV3 !== null ? usdOfOut(r.out - bestV3) : null
+                  return (
+                    <div key={r.name} className="subcard p-3">
+                      <div className="flex justify-between gap-3 flex-wrap">
+                        <div className="min-w-0">
+                          <div className="text-[13px]">{r.name}</div>
+                          {r.sub && <div className="note">{r.sub}</div>}
+                        </div>
+                        <div className="text-right">
+                          <div className="mono text-[14px]">{fmtOut(r.out)}</div>
+                          {bps !== null && <div className={'note ' + (bps >= 0 ? 'c-lime' : 'c-red')}>{sgn(bps)} bps{usd !== null ? ' · ' + usdSgn(usd) : ''} vs best v3</div>}
+                        </div>
+                      </div>
+                      {r.out === null && <div className="note c-amber mt-1">{r.note ?? 'no quote'}</div>}
+                    </div>
+                  )
+                })}
               </div>
             </div>
           )}

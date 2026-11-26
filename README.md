@@ -121,7 +121,7 @@ Ethereum mainnet.
 
 ## Repository
 
-`src/` has the contracts: `AggregatorVaultHook` with `AggregatorLib` (vaults 2 and 2.1), `CuratedVaultHook` and `RecenteringVaultHook` (vault 1), `PropAmmReference` and `BlockReference` (the reference), `periphery/` and `probe/`. `test/` has the unit, fuzz, invariant and fork tests, with the Titan fixtures under `test/fixtures/`. `script/` has the deployment, the live runs, the scorecard and the probes, documented in `script/README.md`, and `script/demo/run.sh` prints a three-scene demo on forks. `keeper/` is the Rust service that submits the signed intents of vault 1; its `anvil1.keystore.json` is Anvil's public test account. `web/` is the site and the Swap page, and `broadcast/` and `broadcast-v21/` hold Foundry's deployment records.
+`src/` has the contracts: `AggregatorVaultHook` with `AggregatorLib` (vaults 2 and 2.1), `CuratedVaultHook` and `RecenteringVaultHook` (vault 1), `PropAmmReference` and `BlockReference` (the reference), `periphery/` and `probe/`. `test/` has the unit, fuzz, invariant and fork tests, with the Titan fixtures under `test/fixtures/`. `script/` has the deployment, the live runs, the scorecard and the probes, documented in `script/README.md`, and `script/demo/run.sh` prints a three-scene demo on forks. `keeper/` is the Rust service that submits the signed intents of vault 1; its `anvil1.keystore.json` is Anvil's public test account. `web/` is the site, with three pages (Home, Results, Swap), and `broadcast/` and `broadcast-v21/` hold Foundry's deployment records.
 
 ```
 git submodule update --init --recursive

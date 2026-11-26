@@ -139,3 +139,15 @@ table.tt tr:hover td { background: var(--sub); }
   * { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
   .reveal { opacity: 1; transform: none; }
 }
+
+/* Block animation */
+.bkstep { padding-left: 12px; border-left: 2px solid var(--line); color: var(--dim); transition: color .3s, border-color .3s; }
+.bkstep.past { color: var(--mut); }
+.bkstep.now { color: var(--ink); border-color: var(--amber); }
+@media (prefers-reduced-motion: reduce) { .bkstep { color: var(--ink); } }
+
+.mini { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.mb { display: block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line2); animation: mbin .35s ease-out backwards; }
+.mb-upd { background: var(--amber); border-color: var(--amber); box-shadow: 0 0 8px rgba(255, 178, 36, .5); }
+.mb-swap { background: var(--cyan); border-color: var(--cyan); box-shadow: 0 0 10px rgba(105, 221, 255, .6); }
+@keyframes mbin { from { opacity: 0; transform: translateY(-8px) scale(.6); } }

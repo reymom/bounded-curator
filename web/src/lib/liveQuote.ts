@@ -1,5 +1,6 @@
 import { decodeAbiParameters, encodeFunctionData, parseAbi, type Hex } from 'viem'
-import { config, swapConfig, VAULT_2_1_HOOK, type Address } from '../config'
+import { config, swapConfig, type Address } from '../config'
+import { rpcRaw } from './rpc'
 import { fetchMakerState, type MakerState } from './swapQuote'
 import { poolKeyFor } from './swapEncode'
 
@@ -24,41 +25,8 @@ const v3QuoterAbi = parseAbi([
 type Call = { method: string; params: unknown[] }
 type Res = { result?: unknown; error?: { message?: string } }
 
-async function post(url: string, body: unknown): Promise<{ status: number; json: unknown }> {
-  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  let json: unknown = null
-  try { json = await res.json() } catch { /* not json */ }
-  return { status: res.status, json }
-}
-
-// One JSON-RPC batch. Retries a rate limit once after a pause; if the node refuses the batch as a whole
-// it is sent again in chunks. Throws only when nothing usable came back.
-export async function rpcBatch(url: string, calls: Call[]): Promise<Res[]> {
-  const send = async (chunk: Call[]): Promise<Res[]> => {
-    const body = chunk.map((c, i) => ({ jsonrpc: '2.0', id: i, method: c.method, params: c.params }))
-    let lastErr = 'network error'
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const { status, json } = await post(url, body)
-        if (Array.isArray(json)) {
-          const out: Res[] = chunk.map(() => ({ error: { message: 'missing response' } }))
-          for (const r of json as Array<Res & { id: number }>) if (typeof r.id === 'number' && r.id < out.length) out[r.id] = r
-          return out
-        }
-        lastErr = status === 429 || status >= 500 ? 'http ' + status : ((json as Res | null)?.error?.message ?? 'batch refused (http ' + status + ')')
-        if (status === 429) { await new Promise((r) => setTimeout(r, 1500)); continue }
-        break
-      } catch (e) { lastErr = (e as Error).message; await new Promise((r) => setTimeout(r, 800)) }
-    }
-    throw new Error(lastErr)
-  }
-  try { return await send(calls) } catch (e) {
-    if (/http 429/.test((e as Error).message)) throw e
-    const out: Res[] = []
-    for (let i = 0; i < calls.length; i += 6) out.push(...(await send(calls.slice(i, i + 6))))
-    return out
-  }
-}
+// The JSON-RPC calls go through the fallback transport, which batches the ones sent together.
+const rpcBatch = (calls: Call[]): Promise<Res[]> => Promise.all(calls.map((c) => rpcRaw(c.method, c.params)))
 
 const dec = (r: Res): bigint | null => {
   if (r.error || typeof r.result !== 'string' || r.result.length < 66) return null
@@ -97,7 +65,7 @@ export type LiveRound = {
 
 const isoBps = (a: bigint, b: bigint): number => (b === 0n ? 0 : Number(((a - b) * 10_000_000n) / b) / 1000)
 
-export async function liveRound(rpcUrl = config.rpc, hook: Address = VAULT_2_1_HOOK): Promise<LiveRound> {
+export async function liveRound(hook: Address = config.hook): Promise<LiveRound> {
   const usdc = config.currency0.address, weth = config.currency1.address
   let state: MakerState | null = null
   let titanError: string | undefined
@@ -114,12 +82,13 @@ export async function liveRound(rpcUrl = config.rpc, hook: Address = VAULT_2_1_H
   }
 
   // Batch 1: head, latest base fee, the v3 0.05% spot for one WETH.
-  const [bn, blk, spot] = await rpcBatch(rpcUrl, [
+  const [bn, blk, spot] = await rpcBatch([
     { method: 'eth_blockNumber', params: [] },
     { method: 'eth_getBlockByNumber', params: ['latest', false] },
     v3Call(weth, usdc, 10n ** 18n, 500, 'latest'),
   ])
   await titan
+  if (!state) throw new Error('Titan: ' + (titanError ?? 'no state'))
   const head = BigInt(String(bn.result ?? '0x0'))
   const baseHex = (blk.result as { baseFeePerGas?: string } | null)?.baseFeePerGas
   const spotOut = dec(spot)
@@ -151,7 +120,7 @@ export async function liveRound(rpcUrl = config.rpc, hook: Address = VAULT_2_1_H
       )
     }
   }
-  const res = await rpcBatch(rpcUrl, calls)
+  const res = await rpcBatch(calls)
 
   const rows: LiveRow[] = plans.map((p) => {
     const [r500, r100, rNat, rVault] = res.slice(p.at, p.at + 4)

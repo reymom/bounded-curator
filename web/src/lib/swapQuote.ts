@@ -1,5 +1,6 @@
 import { decodeAbiParameters, encodeFunctionData, parseAbi, type Hex } from 'viem'
 import { config, swapConfig, type Address } from '../config'
+import { rpcRaw } from './rpc'
 import { poolKeyFor } from './swapEncode'
 
 type Json = Record<string, unknown>
@@ -17,19 +18,15 @@ const v3QuoterAbi = parseAbi([
   'function quoteExactInputSingle(QuoteExactInputSingleParams params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
 ])
 
-export async function rpcRaw(url: string, method: string, params: unknown[]): Promise<{ result?: unknown; error?: { message?: string; data?: unknown } }> {
-  let last = 'network error'
-  for (let i = 0; i < 3; i++) {
-    try {
-      const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
-      if (res.status === 429 || res.status >= 500) { last = 'http ' + res.status; await new Promise((r) => setTimeout(r, 600 * (i + 1))); continue }
-      return await res.json()
-    } catch (e) {
-      last = (e as Error).message
-      await new Promise((r) => setTimeout(r, 600 * (i + 1)))
-    }
+// The makers' state comes from Titan's public endpoint, not from the RPC list.
+async function titanCall(method: string): Promise<{ result?: unknown; error?: string }> {
+  try {
+    const res = await fetch(swapConfig.titan, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: [] }), signal: AbortSignal.timeout(8_000) })
+    const j = await res.json()
+    return j.error ? { error: String(j.error.message ?? 'error') } : { result: j.result }
+  } catch (e) {
+    return { error: (e as Error).message }
   }
-  return { error: { message: last } }
 }
 
 // Deep merge as the reference quote script does: `state` / `stateDiff` maps merge key by key, other fields are replaced.
@@ -48,10 +45,9 @@ export function mergeOverrides(venues: Array<{ stateOverride: Overrides }>): Ove
   return merged
 }
 
-export async function fetchMakerState(rpcUrl = config.rpc): Promise<MakerState> {
-  void rpcUrl
-  const r = await rpcRaw(swapConfig.titan, 'titan_getPammVenues', [])
-  if (r.error || !r.result) throw new Error('Titan endpoint: ' + (r.error?.message ?? 'no result'))
+export async function fetchMakerState(): Promise<MakerState> {
+  const r = await titanCall('titan_getPammVenues')
+  if (r.error || !r.result) throw new Error('Titan endpoint: ' + (r.error ?? 'no result'))
   const venues = (r.result as { venues: Array<{ slot: number; blockNumber: number; maker: string; stateOverride: Overrides }> }).venues
   if (!venues.length) throw new Error('Titan endpoint returned no venues')
   const slot = Math.max(...venues.map((v) => v.slot))
@@ -66,10 +62,10 @@ export async function fetchMakerState(rpcUrl = config.rpc): Promise<MakerState> 
 
 export type QuoteResult = { out: bigint | null; error?: string }
 
-async function ethCall(rpcUrl: string, to: string, data: Hex, tag: string, makers?: MakerState): Promise<QuoteResult> {
+async function ethCall(to: string, data: Hex, tag: string, makers?: MakerState): Promise<QuoteResult> {
   const params: unknown[] = [{ to, data, gas: '0x' + (30_000_000).toString(16) }, tag]
   if (makers) params.push(makers.overrides, { number: '0x' + makers.target.toString(16), time: '0x' + (swapConfig.genesis + swapConfig.slotSeconds * makers.slot).toString(16) })
-  const r = await rpcRaw(rpcUrl, 'eth_call', params)
+  const r = await rpcRaw('eth_call', params)
   if (r.error || typeof r.result !== 'string' || r.result.length < 66) {
     const msg = r.error?.message ?? 'empty result'
     return { out: null, error: msg }
@@ -90,8 +86,7 @@ export type Quotes = {
   state: MakerState | null
 }
 
-export async function quoteAll(opts: { hook: Address; zeroForOne: boolean; amountIn: bigint; rpcUrl?: string }): Promise<Quotes> {
-  const rpcUrl = opts.rpcUrl ?? config.rpc
+export async function quoteAll(opts: { hook: Address; zeroForOne: boolean; amountIn: bigint }): Promise<Quotes> {
   const { hook, zeroForOne, amountIn } = opts
   const [tin, tout] = zeroForOne ? [config.currency0.address, config.currency1.address] : [config.currency1.address, config.currency0.address]
 
@@ -99,7 +94,7 @@ export async function quoteAll(opts: { hook: Address; zeroForOne: boolean; amoun
   let makersError: string | undefined
   try { state = await fetchMakerState() } catch (e) { makersError = (e as Error).message }
 
-  const headRes = await rpcRaw(rpcUrl, 'eth_blockNumber', [])
+  const headRes = await rpcRaw('eth_blockNumber', [])
   const head = BigInt(String(headRes.result ?? '0x0'))
   // The makers' state is for the block being built; simulate on its parent (or on the head when that is not yet known).
   const tag = state && head >= state.target - 1n ? '0x' + (state.target - 1n).toString(16) : 'latest'
@@ -108,10 +103,10 @@ export async function quoteAll(opts: { hook: Address; zeroForOne: boolean; amoun
   const v4Data = encodeFunctionData({ abi: v4QuoterAbi, functionName: 'quoteExactInputSingle', args: [{ poolKey: poolKeyFor(hook), zeroForOne, exactAmount: amountIn, hookData: '0x' }] })
 
   const [v3, v3Low, plain, fresh] = await Promise.all([
-    ethCall(rpcUrl, swapConfig.v3Quoter, v3Data(swapConfig.v3Fees[0]), tag),
-    ethCall(rpcUrl, swapConfig.v3Quoter, v3Data(swapConfig.v3Fees[1]), tag),
-    ethCall(rpcUrl, swapConfig.v4Quoter, v4Data, tag),
-    state ? ethCall(rpcUrl, swapConfig.v4Quoter, v4Data, tag, state) : Promise.resolve<QuoteResult>({ out: null, error: makersError }),
+    ethCall(swapConfig.v3Quoter, v3Data(swapConfig.v3Fees[0]), tag),
+    ethCall(swapConfig.v3Quoter, v3Data(swapConfig.v3Fees[1]), tag),
+    ethCall(swapConfig.v4Quoter, v4Data, tag),
+    state ? ethCall(swapConfig.v4Quoter, v4Data, tag, state) : Promise.resolve<QuoteResult>({ out: null, error: makersError }),
   ])
   return { head, target: state?.target ?? null, makers: state?.makers ?? [], v3, v3Low, plain, fresh, makersError, state }
 }
