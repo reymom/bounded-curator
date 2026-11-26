@@ -120,6 +120,8 @@ contract DeployPair is Deploy {
         bytes32 id = keccak256(bytes(name));
         if (withoutV4 && (id == keccak256("V4_FEE") || id == keccak256("V4_TICK_SPACING"))) return 0;
         if (reserve != 0 && keccak256(bytes(name)) == keccak256("SWAP_GAS_RESERVE")) return reserve;
+        // These tests size their swaps themselves: no size floor.
+        if (id == keccak256("MIN_NOTIONAL_FINNEY")) return 0;
         return super._envUint(name, fallback_);
     }
 }
@@ -537,7 +539,7 @@ abstract contract MultiPairBase is TitanFixture {
         );
         assertEq(IV3Pool(v3).token0(), t0, "the v3 pool's token0 is currency0");
         assertEq(IV3Pool(v3).token1(), t1, "the v3 pool's token1 is currency1");
-        (address pool, uint256 edgeBps,,) = AggregatorLib.unpackV3(vault.v3Config());
+        (address pool, uint256 edgeBps,,,) = AggregatorLib.unpackV3(vault.v3Config());
         assertEq(pool, v3);
         assertEq(edgeBps, 4);
         assertEq(announcedFee, info.v4Fee, "the constructor announced the v4 venue's fee");
@@ -735,7 +737,7 @@ abstract contract MultiPairBase is TitanFixture {
     /// tries the makers, whichever token it sells. The value in wei is the swap's WETH when the pair has
     /// one and otherwise the other token's amount at the ETH pool's price.
     function test_gate_theThresholdIsInEthWhateverThePair() public {
-        (, uint256 edgeBps, uint256 premiumGas,) = AggregatorLib.unpackV3(vault.v3Config());
+        (, uint256 edgeBps, uint256 premiumGas,,) = AggregatorLib.unpackV3(vault.v3Config());
         uint256 thresholdWei = premiumGas * GWEI * 10_000 / edgeBps;
         console2.log(_pairId(), "threshold in wei at 1 gwei", thresholdWei);
         uint256 thresholdUsd = _weiToUsd(thresholdWei);

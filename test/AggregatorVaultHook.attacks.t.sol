@@ -572,6 +572,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -589,6 +590,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -606,6 +608,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -623,6 +626,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -640,6 +644,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -657,6 +662,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -674,6 +680,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -695,6 +702,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -712,6 +720,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -729,6 +738,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -746,6 +756,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 0,
                 PREMIUM_GAS,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -763,6 +774,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 0,
                 SWAP_GAS_RESERVE,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0
@@ -780,6 +792,7 @@ contract AggregatorAttacksTest is AggregatorSetup {
                 EDGE_BPS,
                 PREMIUM_GAS,
                 READ_GAS,
+                MIN_NOTIONAL_UNITS,
                 address(0),
                 0,
                 0

@@ -299,7 +299,8 @@ contract Deploy is Script {
     /// The baseline: the pair's Uniswap v3 pool and, when the pair has one, its hookless Uniswap v4 pool (`pair()`).
     /// The Uniswap v3 side: `EDGE_BPS` (default 4) and
     /// `PREMIUM_GAS` (default 1,300,000) set the swap size from which the fresh path is tried at a
-    /// gas price, and `SWAP_GAS_RESERVE` is the gas that must be left when it is: by default the
+    /// gas price, `MIN_NOTIONAL_FINNEY` (default 1,000: 1 ETH of the swap's value, zero for none) the size
+    /// below which it is never tried, and `SWAP_GAS_RESERVE` is the gas that must be left when it is: by default the
     /// block reference's read floor plus 2,050,000, which is 765,000 over what a fill with the
     /// aggregator's five makers needed beyond the floor, measured on a fork.
     function deployAggregator(address deployer, PropAmmReference priceReference)
@@ -384,6 +385,7 @@ contract Deploy is Script {
             edgeBps: vm.envOr("EDGE_BPS", uint256(4)),
             premiumGas: vm.envOr("PREMIUM_GAS", uint256(1_300_000)),
             swapGasReserve: _envUint("SWAP_GAS_RESERVE", minReadGas + 2_050_000),
+            minNotionalUnits: _envUint("MIN_NOTIONAL_FINNEY", 1_000),
             ethPool: p.ethPool,
             v4Fee: p.v4Fee,
             v4TickSpacing: p.v4TickSpacing

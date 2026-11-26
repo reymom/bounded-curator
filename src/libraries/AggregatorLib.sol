@@ -137,6 +137,7 @@ library AggregatorLib {
         uint256 edgeBps;
         uint256 premiumGas;
         uint256 gasReserve;
+        uint256 minNotional;
         address ethPool;
         bool ethTokenIsCurrency0;
         bool ethTokenIsPoolToken0;
@@ -186,6 +187,8 @@ library AggregatorLib {
     /// @dev Token amounts in a v4 pool fit a signed 128-bit balance change.
     uint256 internal constant MAX_AMOUNT = uint256(uint128(type(int128).max));
     uint256 internal constant BPS = 10_000;
+    /// @notice The unit of the size floor, in wei: 0.001 ETH.
+    uint256 internal constant NOTIONAL_UNIT = 1e15;
     uint256 internal constant PIPS = 1_000_000;
     /// @notice A stored reading older than this many blocks makes the hook not live.
     uint256 internal constant LIVE_BLOCKS = 300;
@@ -444,7 +447,8 @@ library AggregatorLib {
     }
 
     /// @dev Whether the swap is large enough to pay for the fresh path at this transaction's gas
-    /// price: its value in wei times `edgeBps` against `premiumGas` at `tx.gasprice`.
+    /// price: its value in wei times `edgeBps` against `premiumGas` at `tx.gasprice`, and at least
+    /// `minNotional`, the size below which the makers are never tried, whatever the gas price.
     function _worthTrying(Config memory c, Currency currencyIn, bool zeroForOne, uint256 amountIn, uint256 quote)
         private
         view
@@ -460,7 +464,7 @@ library AggregatorLib {
             // sells that token, and Uniswap v3's output for it otherwise.
             notional = _toWei(c, zeroForOne == c.ethTokenIsCurrency0 ? amountIn : quote);
         }
-        return notional * c.edgeBps / BPS >= c.premiumGas * tx.gasprice;
+        return notional >= c.minNotional && notional * c.edgeBps / BPS >= c.premiumGas * tx.gasprice;
     }
 
     /// @dev `amount` of the token the ETH pool prices, in wei, at the pool's spot price. A spot price
@@ -814,15 +818,21 @@ library AggregatorLib {
     }
 
     /// @notice The Uniswap v3 side's deployment values in one word: the pool's address in the low 160
-    /// bits, then 16 bits of `edgeBps` and 24 bits each of `premiumGas` and `gasReserve`.
+    /// bits, then 16 bits of `edgeBps`, 24 bits each of `premiumGas` and `gasReserve`, and 32 bits of the
+    /// size floor `minNotionalUnits`, in units of `NOTIONAL_UNIT` wei.
     /// @dev Reverts when a value does not fit.
-    function packV3(address v3Pool, uint256 edgeBps, uint256 premiumGas, uint256 gasReserve)
-        internal
-        pure
-        returns (uint256)
-    {
-        if (edgeBps >= 1 << 16 || premiumGas >= 1 << 24 || gasReserve >= 1 << 24) revert AmountTooLarge();
-        return uint256(uint160(v3Pool)) | edgeBps << 160 | premiumGas << 176 | gasReserve << 200;
+    function packV3(
+        address v3Pool,
+        uint256 edgeBps,
+        uint256 premiumGas,
+        uint256 gasReserve,
+        uint256 minNotionalUnits
+    ) internal pure returns (uint256) {
+        if (edgeBps >= 1 << 16 || premiumGas >= 1 << 24 || gasReserve >= 1 << 24 || minNotionalUnits >= 1 << 32) {
+            revert AmountTooLarge();
+        }
+        return uint256(uint160(v3Pool)) | edgeBps << 160 | premiumGas << 176 | gasReserve << 200
+            | minNotionalUnits << 224;
     }
 
     /// @notice The ETH pool's deployment values in one word: its address in the low 160 bits, then one
@@ -873,9 +883,15 @@ library AggregatorLib {
     function unpackV3(uint256 v3Config)
         external
         pure
-        returns (address v3Pool, uint256 edgeBps, uint256 premiumGas, uint256 gasReserve)
+        returns (address v3Pool, uint256 edgeBps, uint256 premiumGas, uint256 gasReserve, uint256 minNotional)
     {
-        return (address(uint160(v3Config)), uint16(v3Config >> 160), uint24(v3Config >> 176), uint24(v3Config >> 200));
+        return (
+            address(uint160(v3Config)),
+            uint16(v3Config >> 160),
+            uint24(v3Config >> 176),
+            uint24(v3Config >> 200),
+            (v3Config >> 224) * NOTIONAL_UNIT
+        );
     }
 
     /// @notice The values of `pack`, apart again.
@@ -914,6 +930,7 @@ library AggregatorLib {
         c.edgeBps = uint16(v.v3Config >> 160);
         c.premiumGas = uint24(v.v3Config >> 176);
         c.gasReserve = uint24(v.v3Config >> 200);
+        c.minNotional = (v.v3Config >> 224) * NOTIONAL_UNIT;
         c.ethPool = address(uint160(v.ethConfig));
         c.ethTokenIsCurrency0 = v.ethConfig >> 160 & 1 == 1;
         c.ethTokenIsPoolToken0 = v.ethConfig >> 161 & 1 == 1;
