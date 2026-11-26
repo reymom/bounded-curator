@@ -10,6 +10,8 @@ const NAV: Array<[Route, string]> = [
   ['trades', 'Trades'],
   ['try', 'Try it'],
   ['swap', 'Swap'],
+  ['live', 'Live'],
+  ['results', 'Results'],
 ]
 
 export function Header({ route, latestBlock, theme, onToggle }: { route: Route; latestBlock: bigint; theme: string; onToggle: () => void }) {
