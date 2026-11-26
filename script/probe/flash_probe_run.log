@@ -57,3 +57,45 @@ first leg out 5.933831161527203  v3 quote 5.928211656619353  vs the v3 quote +9.
 back on v3 9994.843677  round trip loss 5.156323 = 5.16 bps of the amount
 makers moving tokens in the transaction: Goliath, Bebop, ElZorro, Kipseli, Tempest
 updates landed before the transaction for 4 makers: 0xb09999a44e3240193193be9dd99cc73c8cc945a6, ElZorro, Kipseli, Tempest
+=== 26 Nov: FlashProbe for the final hook ===
+forge create FlashProbe, constructor arg: the vault 2.1 hook 0x7e8372eedA9938b8f851abBf436af788E77CE888
+No files changed, compilation skipped
+Deployer: 0x8dB6f549d141271e8c328836863ED4f94C34Ce9F
+Deployed to: 0x4857B60d8e2e1D1Aa3003c8687aB539e1ce00eC0
+Transaction hash: 0x8080e99dc7f37ffbff6458733e205743248cfcedc9a708ae90dfc2e9305ceeda
+  cast send 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 deposit() --value 4000000000000000 --rpc-url ... --keystore ... --priority-gas-price 0.02gwei --gas-price 0.2gwei
+  cast send 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 transfer(address,uint256) 0x4857B60d8e2e1D1Aa3003c8687aB539e1ce00eC0 4000000000000000 --rpc-url ... --keystore ... --priority-gas-price 0.02gwei --gas-price 0.2gwei
+command failed: cast send 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 transfer(address,uint256)
+Error: Failed to estimate gas: server returned an error response: error code 3: execution reverted, data: "0x"
+
+probe 0x4857B60d8e2e1D1Aa3003c8687aB539e1ce00eC0: deploy 0x8080e99dc7f37ffbff6458733e205743248cfcedc9a708ae90dfc2e9305ceeda; 0.004 WETH wrapped, the first transfer failed on a lagging node's estimate, sent again: 0x59eb893411f0eca65d6ed76229dee848ef5f55528d096b4efe5a88093fe4281c
+=== weth-in $10000 on the final hook at 22:03 UTC ===
+weth-in: 5880272073917766656 raw in (about $10000.0), max loss 3528163244350660 raw ($6.0), probe holds 4000000000000000 raw of token A, ETH/USD 1700.60
+head 26502236, base fee 0.052 gwei, max fee 0.400, tip 0.050
+attempt 0: not in block 26502237
+attempt 10: not in block 26502247
+{"tx": "0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb", "block": 26502249, "index": 70, "status": 1, "gas_used": 1939571, "effective_gas_price": 101869569, "attempt": 12}
+verify: python3 script/probe/send_flash_probe.py verify 0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb
+block 26502249  builder 'Titan (titanbuilder.xyz)'  probe tx at index 70 of 524  status 1
+gas 1939571  price 0.1019 gwei  cost 0.000198 ETH
+    61 update  Jolt       via registry  0x5491e90566cf0b16aa9669ce9685ef08da351b3a23b8e530f2ced1db801f125a
+    62 update  Metric     via direct  0x883184ebb7f1a666630f4ac45354930f99820f16f463b243637a8772f0be1e14
+    64 update  Metric     via direct  0x5087d652c58c40502c4af39b324fd7e32d20788724b0b93e7d15e68f8b0dbcab
+    66 update  0xb09999a44e3240193193be9dd99cc73c8cc945a6 via registry  0x1601aabc8309de483ec106191f9858271ca15b5d6295c58b6313320f72e7027a
+    67 update  ElZorro    via registry  0x6a84cb0d70a7c2e7ea239700839761019cd5778b7b8ecea264574f4d706e9175
+    68 update  Kipseli    via registry  0x31d6333be4203b7975726655feabf8429f6967e4e4ddaa31901ddbccc50d8551
+    69 update  Tempest    via registry  0xe166a140b4db48006ab903e35e8e5922c5d0bf5b2b9acc0e73fc0a4ea28bd6e9
+  (70 transactions before the probe's; makers updated before it: 6)
+
+PathFilled (the hook): makers  v3Quote 9966677292  v4Quote 0
+direction weth-in  amount in 5.880272073917767 (WETH)
+first leg out 9974.995606  v3 quote 9966.677292  vs the v3 quote +8.35 bps
+back on v3 5.877135467309944  round trip loss 0.003136606607823119 = 5.33 bps of the amount
+makers moving tokens in the transaction: Bebop, ElZorro, Kipseli, Tempest
+updates landed before the transaction for 6 makers: Jolt, Metric, 0xb09999a44e3240193193be9dd99cc73c8cc945a6, ElZorro, Kipseli, Tempest
+# parent block 26502248 quotes for 5.880272073917766656 WETH: v3 0.05% 9966.677292, v3 0.01% 9955.079865, v4 hookless ETH/USDC 9941.691539 USDC
+=== sweep 0x4857B60d8e2e1D1Aa3003c8687aB539e1ce00eC0 ===
+0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 863393392176881: gasUsed 34364 status 1 (success) transactionHash 0x4ea62b8264dc293a29266ad8efa518a28c48a1535c885ea01f25c08473b505aa
+=== sweep 0x09957a4d4F49fabC8dB5AcfB272B000CC7439a0f ===
+0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 1177513: gasUsed 45859 status 1 (success) transactionHash 0xd9295f9df0dd5b070691fa20d0e89c2904149a334b2ad797902975f1170e4652
+0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 387589643229103: gasUsed 34364 status 1 (success) transactionHash 0xd5f9165dfbcdcdca899941847479c00a6e355c4f208e492812df50389b623e1e
