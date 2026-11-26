@@ -59,11 +59,13 @@ const PUBLIC: Receipt[] = [
   { size: '1 USDC / 0.0006 WETH', tx: '0x0102b4853a34b7eb21629737f24d6a24ae3fd4c21c4d806d0baa1a20f97ee612', block: 26493913, builder: 'Titan', path: 'v3', out: '+0.00 bps', gas: '912,354' },
   { size: '1 USDC / 0.0006 WETH', tx: '0xa303c5e41641e3f7e69da4907bf72c8f1a4c10be00c82bdd835f7721484a9a43', block: 26493915, builder: 'Titan', path: 'makers', out: '+7.15 bps', gas: '1,596,424' },
   { size: '1 USDC / 0.0006 WETH', tx: '0x7ccd484360091e22ff1cfd4e73250ace9315d99eb3f7805ea4913d16a580570b', block: 26493916, builder: 'Quasar', path: 'makers', out: '+0.50 bps', gas: '1,562,559' },
+  { size: '0.0006 WETH, final hook', tx: '0x218c122fa93a529303f021d5f7db6979789821bce07095dcef9df1f2813bab94', block: 26501773, builder: 'Titan', path: 'v3, gate', out: '+0.00 bps', gas: '300,832' },
 ]
 const BUNDLES: Receipt[] = [
   { size: '0.5948 WETH in (about $1,000)', tx: '0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856', block: 26494103, builder: 'Titan', path: 'makers', out: '+3.53 bps (998.778 against 998.425 USDC)', gas: '1,681,620' },
   { size: '1,000 USDC in', tx: '0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115', block: 26494104, builder: 'Titan', path: 'makers', out: '+5.63 bps (0.595721 against 0.595385 WETH)', gas: '1,674,778' },
   { size: '10,000 USDC in', tx: '0x74c10cc39f6749915e0d79e451b960e97c977dec57b76935d409952d3af6bd42', block: 26495331, builder: 'Titan', path: 'makers', out: '+9.48 bps (5.933831 against 5.928212 WETH)', gas: '1,821,852' },
+  { size: '5.8803 WETH in (about $10,000), final hook', tx: '0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb', block: 26502249, builder: 'Titan', path: 'makers', out: '+8.35 bps (9,974.996 against 9,966.677 USDC)', gas: '1,939,571' },
 ]
 
 function ReceiptTable({ rows, first }: { rows: Receipt[]; first: string }) {
@@ -211,6 +213,7 @@ export function ResultsPage() {
           Six public-mempool swaps of 1 USDC and 0.0006 WETH in alternation, each with the gas limit a public node returns from eth_estimateGas. All six paid at
           least the v3 quote taken inside the same transaction and none reverted. A swap this small uses more gas than it gains, so it shows the mechanism and no
           economic result. The two that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second.
+          The last row is the final hook, with the production gate: a swap this small skips the makers and takes the v3 quote, at 300,832 gas.
         </p>
         <div className="card panelpad mt-4">
           <div className="label mb-2">Public mempool</div>
@@ -218,13 +221,13 @@ export function ResultsPage() {
         </div>
         <p className="mut mt-6 max-w-3xl text-[13px]">
           For realistic sizes, the input was borrowed from the PoolManager inside one unlock and sold back on v3 in the same transaction, reverting unless the first leg
-          paid more than the v3 quote. These three are Titan bundles, retried each block so that a stale block cost nothing. The round trip lost money in each, so they
+          paid more than the v3 quote. These four are Titan bundles, the first three through the first hook and the last through the final one, retried each block so that a stale block cost nothing. The round trip lost money in each, so they
           show the price on the first leg and not a profit.
         </p>
         <div className="card panelpad mt-4">
           <div className="label mb-2">Titan bundles</div>
           <ReceiptTable rows={BUNDLES} first="Size" />
-          <div className="note mt-3">Round trip, as measured: lost 6.9 bps, 4.8 bps and 5.2 bps in the three bundles in the order above. At the $10,000 bundle, the makers’ path beat the best of Uniswap’s three pools by 9.48 bps, about $9.47 at 1,684.70 USD/ETH.</div>
+          <div className="note mt-3">Round trip, as measured: lost 6.9 bps, 4.8 bps, 5.2 bps and 5.3 bps in the four bundles in the order above. In the two $10,000 bundles, the makers’ path beat the best of Uniswap’s three pools by 9.48 bps, about $9.47, and by 8.35 bps, about $8.32.</div>
         </div>
       </Reveal>
     </section>
