@@ -20,6 +20,9 @@ line_length = 120
 # MAINNET_RPC_URL overrides it.
 mainnet = { endpoint = "https://eth.drpc.org", retries = 12, retry_backoff = 1500 }
 
+[fuzz]
+runs = 256
+
 [invariant]
 runs = 64
 depth = 64

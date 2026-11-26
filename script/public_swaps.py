@@ -11,7 +11,7 @@ the makers inside `beforeSwap`. The direction alternates, USDC in then WETH in, 
 inventory stays where it was. A swap that lands in a block without the makers' updates reverts with
 `NoFreshPrice()` and pays its gas.
 
-The gas limit must leave the block reference its `minReadGas` (3,755,555) at the read. Under it the swap reverts
+The gas limit must leave the block reference its `minReadGas` (2,231,746 with the default 200,000 venue gas) at the read. Under it the swap reverts
 with `ReadGasTooLow` even when the makers are fresh, so a builder has no reason to place their updates: the first
 seven swaps of the log, sent with 3M, are that case, not a measure of the builders.
 
