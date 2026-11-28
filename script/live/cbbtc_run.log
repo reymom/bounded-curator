@@ -1,0 +1,250 @@
+=== cbBTC-in $1000 at 16:00 UTC ===
+cbbtc-in: 1685668 raw in (about $1000.0), max loss 5899 raw ($3.5), probe holds 7000 raw of token A, cbBTC/USD 59323.66
+head 26514788, base fee 0.065 gwei, max fee 0.200, tip 0.050
+attempt 0: not in block 26514789
+attempt 10: not in block 26514799
+attempt 20: not in block 26514809
+attempt 30: not in block 26514819
+attempt 40: not in block 26514829
+attempt 50: not in block 26514839
+attempt 60: not in block 26514849
+attempt 70: not in block 26514859
+attempt 80: not in block 26514869
+attempt 90: not in block 26514879
+attempt 100: not in block 26514889
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/site-packages/urllib3/connection.py", line 239, in _new_conn
+    sock = connection.create_connection(
+        (self._dns_host, self.port),
+    ...<2 lines>...
+        socket_options=self.socket_options,
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/util/connection.py", line 60, in create_connection
+    for res in socket.getaddrinfo(host, port, family, socket.SOCK_STREAM):
+               ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socket.py", line 989, in getaddrinfo
+    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):
+               ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+socket.gaierror: [Errno -3] Temporary failure in name resolution
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 793, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 494, in _make_request
+    raise new_e
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 470, in _make_request
+    self._validate_conn(conn)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 1125, in _validate_conn
+    conn.connect()
+    ~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/site-packages/urllib3/connection.py", line 827, in connect
+    self.sock = sock = self._new_conn()
+                       ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/site-packages/urllib3/connection.py", line 246, in _new_conn
+    raise NameResolutionError(self.host, self, e) from e
+urllib3.exceptions.NameResolutionError: HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/site-packages/requests/adapters.py", line 696, in send
+    resp = conn.urlopen(
+        method=request.method,
+    ...<9 lines>...
+        chunked=chunked,
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 847, in urlopen
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/util/retry.py", line 555, in increment
+    raise MaxRetryError(_pool, url, reason) from reason  # type: ignore[arg-type]
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+urllib3.exceptions.MaxRetryError: HTTPSConnectionPool(host='ethereum-rpc.publicnode.com', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)"))
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 561, in <module>
+    main()
+    ~~~~^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 555, in main
+    args.fn(args)
+    ~~~~~~~^^^^^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 357, in run
+    while head() < target:
+          ~~~~^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 99, in head
+    return int(rpc("eth_blockNumber", []), 16)
+               ~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 88, in rpc
+    r = requests.post(url or RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=30).json()
+        ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/site-packages/requests/api.py", line 134, in post
+    return request("post", url, data=data, json=json, **kwargs)
+  File "/usr/lib/python3.14/site-packages/requests/api.py", line 71, in request
+    return session.request(method=method, url=url, **kwargs)
+           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/site-packages/requests/sessions.py", line 651, in request
+    resp = self.send(prep, **send_kwargs)
+  File "/usr/lib/python3.14/site-packages/requests/sessions.py", line 784, in send
+    r = adapter.send(request, **kwargs)
+  File "/usr/lib/python3.14/site-packages/requests/adapters.py", line 729, in send
+    raise ConnectionError(e, request=request)
+requests.exceptions.ConnectionError: HTTPSConnectionPool(host='ethereum-rpc.publicnode.com', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)"))
+=== window 1 at 19:43 UTC ===
+cbbtc-in: 1683421 raw in (about $1000.0), max loss 5891 raw ($3.5), probe holds 7000 raw of token A, cbBTC/USD 59402.82
+head 26515902, base fee 0.044 gwei, max fee 0.200, tip 0.050
+attempt 0: not in block 26515903
+    sock = connection.create_connection(
+        (self._dns_host, self.port),
+    ...<2 lines>...
+        socket_options=self.socket_options,
+    )
+    for res in socket.getaddrinfo(host, port, family, socket.SOCK_STREAM):
+    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):
+socket.gaierror: [Errno -3] Temporary failure in name resolution
+
+The above exception was the direct cause of the following exception:
+
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+    raise new_e
+    self._validate_conn(conn)
+    conn.connect()
+    self.sock = sock = self._new_conn()
+    raise NameResolutionError(self.host, self, e) from e
+urllib3.exceptions.NameResolutionError: HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)
+
+The above exception was the direct cause of the following exception:
+
+    resp = conn.urlopen(
+        method=request.method,
+    ...<9 lines>...
+        chunked=chunked,
+    )
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+    raise MaxRetryError(_pool, url, reason) from reason  # type: ignore[arg-type]
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+urllib3.exceptions.MaxRetryError: HTTPSConnectionPool(host='ethereum-rpc.publicnode.com', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)"))
+
+During handling of the above exception, another exception occurred:
+
+    main()
+    args.fn(args)
+    while head() < target:
+    return int(rpc("eth_blockNumber", []), 16)
+    r = requests.post(url or RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=30).json()
+    return request("post", url, data=data, json=json, **kwargs)
+    return session.request(method=method, url=url, **kwargs)
+    resp = self.send(prep, **send_kwargs)
+    r = adapter.send(request, **kwargs)
+    raise ConnectionError(e, request=request)
+requests.exceptions.ConnectionError: HTTPSConnectionPool(host='ethereum-rpc.publicnode.com', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)"))
+=== window 2 at 19:44 UTC ===
+cbbtc-in: 1683421 raw in (about $1000.0), max loss 5891 raw ($3.5), probe holds 7000 raw of token A, cbBTC/USD 59402.82
+head 26515910, base fee 0.041 gwei, max fee 0.200, tip 0.050
+attempt 0: not in block 26515911
+attempt 10: not in block 26515921
+attempt 20: not in block 26515931
+attempt 30: not in block 26515941
+attempt 40: not in block 26515951
+attempt 50: not in block 26515961
+attempt 60: not in block 26515971
+attempt 70: not in block 26515981
+attempt 80: not in block 26515991
+attempt 90: not in block 26516001
+attempt 100: not in block 26516011
+attempt 110: not in block 26516021
+attempt 120: not in block 26516031
+attempt 130: not in block 26516041
+attempt 140: not in block 26516051
+attempt 150: not in block 26516061
+attempt 160: not in block 26516071
+attempt 170: not in block 26516081
+attempt 180: not in block 26516091
+attempt 190: not in block 26516101
+attempt 200: not in block 26516111
+attempt 210: not in block 26516121
+attempt 220: not in block 26516131
+attempt 230: not in block 26516141
+attempt 240: not in block 26516151
+attempt 250: not in block 26516161
+attempt 260: not in block 26516171
+attempt 270: not in block 26516181
+attempt 280: not in block 26516191
+attempt 290: not in block 26516201
+not included within the block limit
+=== window 3 at 20:45 UTC ===
+cbbtc-in: 1683421 raw in (about $1000.0), max loss 5891 raw ($3.5), probe holds 7000 raw of token A, cbBTC/USD 59402.82
+head 26516212, base fee 0.043 gwei, max fee 0.200, tip 0.050
+attempt 0: not in block 26516213
+attempt 10: not in block 26516223
+attempt 20: not in block 26516233
+attempt 30: not in block 26516243
+attempt 40: not in block 26516253
+attempt 50: not in block 26516263
+attempt 60: not in block 26516273
+attempt 70: not in block 26516283
+attempt 80: not in block 26516293
+attempt 90: not in block 26516303
+attempt 100: not in block 26516313
+attempt 110: not in block 26516323
+attempt 120: not in block 26516333
+attempt 130: not in block 26516343
+attempt 140: not in block 26516353
+attempt 150: not in block 26516363
+attempt 160: not in block 26516373
+attempt 170: not in block 26516383
+attempt 180: not in block 26516393
+attempt 190: not in block 26516403
+attempt 200: not in block 26516413
+attempt 210: not in block 26516423
+attempt 220: not in block 26516433
+attempt 230: not in block 26516443
+attempt 240: not in block 26516453
+attempt 250: not in block 26516463
+attempt 260: not in block 26516473
+attempt 270: not in block 26516483
+attempt 280: not in block 26516493
+attempt 290: not in block 26516503
+not included within the block limit
+=== window 4 at 21:46 UTC ===
+cbbtc-in: 1685828 raw in (about $1000.0), max loss 5900 raw ($3.5), probe holds 7000 raw of token A, cbBTC/USD 59318.00
+head 26516514, base fee 0.045 gwei, max fee 0.200, tip 0.050
+attempt 0: not in block 26516515
+attempt 10: not in block 26516525
+attempt 20: not in block 26516535
+attempt 30: not in block 26516545
+attempt 40: not in block 26516555
+attempt 50: not in block 26516565
+attempt 60: not in block 26516575
+attempt 70: not in block 26516585
+attempt 80: not in block 26516595
+attempt 90: not in block 26516605
+attempt 100: not in block 26516615
+attempt 110: not in block 26516625
+attempt 120: not in block 26516635
+attempt 130: not in block 26516645
+attempt 140: not in block 26516655
+attempt 150: not in block 26516665
+attempt 160: not in block 26516675
+attempt 170: not in block 26516685
+attempt 180: not in block 26516695
+attempt 190: not in block 26516705
+attempt 200: not in block 26516715
+attempt 210: not in block 26516725
+{"tx": "0x1c398e40ef621fd93d9466cebe92f4e0a1df1160bf8d932f445ec6f521285209", "block": 26516735, "index": 32, "status": 1, "gas_used": 2399059, "effective_gas_price": 93056956, "attempt": 220}
+verify: python3 script/probe/send_flash_probe.py verify 0x1c398e40ef621fd93d9466cebe92f4e0a1df1160bf8d932f445ec6f521285209

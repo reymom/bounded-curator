@@ -30,7 +30,7 @@ contract FlashProbeForkTest is TitanFixture {
     function setUp() public {
         fixture = _loadFixture(vm.envOr("FLASH_FIXTURE", FIXTURE));
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("mainnet")), fixture.forkBlock);
-        probe = new FlashProbe(HOOK);
+        probe = new FlashProbe(HOOK, V3, 0, 0);
     }
 
     /// @dev USDC raw units per WETH wei times 1e18 is the price; WETH wei worth `usd` dollars, from v3's spot.
@@ -70,7 +70,7 @@ contract FlashProbeForkTest is TitanFixture {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(probe) && logs[i].topics[0] == FlashProbe.FlashProbed.selector) {
-                (, , o.v3Quote, o.firstOut, o.backA, o.shortfall) =
+                (,, o.v3Quote, o.firstOut, o.backA, o.shortfall) =
                     abi.decode(logs[i].data, (bool, uint256, uint256, uint256, uint256, uint256));
             }
             if (logs[i].emitter == HOOK && logs[i].topics[0] == PATH_FILLED) {

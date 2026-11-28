@@ -1,0 +1,69 @@
+base fee 0.074 gwei, at most 0.1gwei: deploying
+env: {'DEPLOY_MAINNET': 'true', 'FOUNDRY_BROADCAST': '/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/broadcast-cbbtc', 'PAIR': 'USDC_CBBTC'}
+Compiling 93 files with Solc 0.8.26
+Solc 0.8.26 finished in 3.16s
+Compiler run successful!
+Script ran successfully.
+
+== Return ==
+blockReference: contract BlockReference 0xD22ec605535d878a7fE1d6D1222808508Ae97B91
+hook: contract AggregatorVaultHook 0x33283A1c278C514BABaA68742531Aea13952e888
+
+== Logs ==
+  PropAmmReference: 0xDb34c323bB29FeD77FFC0857D846DA513D5659C5
+  BlockReference: 0xD22ec605535d878a7fE1d6D1222808508Ae97B91
+  AggregatorVaultHook: 0x33283A1c278C514BABaA68742531Aea13952e888
+  pool id:
+  0x715c74520deb40f571b1d4f1b587e1dae10750fd361f7b33bd5d9ae7995fc186
+  pool initialised at the reference's reading of this block: false
+  initial tick, range:
+  -63850
+  -64450
+  -63250
+
+## Setting up 1 EVM.
+
+==========================
+
+Chain 1
+
+Estimated gas price: 0.2 gwei
+
+Estimated total gas used for script: 13516216
+
+Estimated amount required: 0.0027032432 ETH
+
+==========================
+
+
+==========================
+
+ONCHAIN EXECUTION COMPLETE & SUCCESSFUL.
+
+Transactions saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/broadcast-cbbtc/Deploy.s.sol/1/runAggregator-latest.json
+
+Sensitive values saved to: /home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/cache/Deploy.s.sol/1/runAggregator-latest.json
+{
+  "BlockReference": "0xD22ec605535d878a7fE1d6D1222808508Ae97B91",
+  "AggregatorVaultHook": "0x33283A1c278C514BABaA68742531Aea13952e888",
+  "broadcastFile": "broadcast-cbbtc/Deploy.s.sol/1/runAggregator-latest.json",
+  "fee": 500,
+  "tickSpacing": 10,
+  "poolId": "0x715c74520deb40f571b1d4f1b587e1dae10750fd361f7b33bd5d9ae7995fc186",
+  "PropAmmReference": "0xDb34c323bB29FeD77FFC0857D846DA513D5659C5",
+  "venues": [
+    "0xF6d5b2FefeC7B420d9990b95790ADFD3D4c4F977",
+    "0x71e790dd841c8A9061487cb3E78C288E75cE0B3d",
+    "0x99Ab7c1C5eab47801F7937075998527a550fbA8a"
+  ],
+  "minWakeBase": 300,
+  "minWakeQuote": 100000,
+  "minReadGas": 2333333,
+  "aggregation": 883423563982879665358804759746867665099581720387877138238028657665612185601,
+  "v3Config": {
+    "v3Pool": "0x4548280ac92507c9092a511c7396cbea78fa9e49",
+    "edgeBps": 4,
+    "premiumGas": 1300000,
+    "swapGasReserve": 3933333
+  }
+}

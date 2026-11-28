@@ -98,6 +98,11 @@ DEPLOY_MAINNET=true PAIR=USDC_WBTC forge script script/Deploy.s.sol --sig "runAg
 
 ### Second pair
 
+`script/aggregator_run.py deploy --env PAIR=USDC_CBBTC --libraries <path:Name:address> ...` runs the same
+script for another pair and passes `--libraries` to forge for each library already on chain (repeatable);
+`deployment` accepts any USDC pair's pool key. The FlashProbe of the pair is deployed by
+`send_flash_probe.py deploy --pair usdc-cbbtc --hook <the new hook>` (constructor: hook, v3 pool, v4 fee, v4 tick spacing).
+
 `AggregatorLib` is the same bytecode for every pair, so it is deployed once. `forge script` deploys it with CREATE2
 and links it, and skips the deployment when that address already holds code, so a second run of the script finds it.
 To name it explicitly, which also keeps the run from depending on the compiler's output being identical, pass it:
@@ -149,8 +154,20 @@ Each script's docstring has its arguments.
 | `send_poke_probe.py` | One `PokeProbe.poke` through a public mempool, a private Titan transaction or a Titan bundle. |
 | `poke_ab.py`, `verify_poke_probe.py` | The A/B of a call that reverts without fresh makers against one that does not, and the decoding of each transaction. |
 | `send_unlock_probe.py`, `verify_unlock_probe.py` | The `UnlockProbe`: dust sales inside `PoolManager.unlock`, and what came before it in its block. |
-| `send_flash_probe.py` | The `FlashProbe`: a round trip of $1,000 to $3,000 through the vault 2.1 hook inside one `unlock`, as a Titan bundle that reverts unless the makers fill and the loss is bounded. |
+| `send_flash_probe.py` | The `FlashProbe`, for any pair (`--pair usdc-weth` by default, `usdc-cbbtc`; `--hook` or `PROBE_HOOK`): a round trip of $1,000 to $10,000 through a vault 2.1 hook inside one `unlock`, as a Titan bundle that reverts unless the makers fill (the first leg must pay more than the better of Uniswap v3 and the hookless v4 pool) and the loss is bounded. The way back is sold on the better of the two. `verify <tx>` reads the pair from the probe. |
 | `live_probe.py` | The first probe: whether the reference forms inside a real transaction, sent through Titan and the public mempool alternately. |
+
+### USDC/cbBTC on mainnet
+
+`script/probe/cbbtc_mainnet.sh <step>` is the sequence for the second pair, one command per step (read it before running
+a step: each sends transactions): `deploy` (the USDC_CBBTC stack, `LIVE_TAG=cbbtc`, the four libraries already on chain,
+waits for a base fee of at most 0.1 gwei), `probe`, `buy` (`send_flash_probe.py buy-base`: the wallet's USDC and 0.0014
+WETH for cbBTC on Uniswap v3 through SwapRouter02, best pool by an on-chain quote, a 100 bp floor under it, two approvals
+and one `multicall`), `fund` (0.00007 cbBTC), `run` ($1,000 cbBTC in, `--max-loss-usd 3.5`, max fee 0.2 gwei, a Titan
+bundle), `verify <tx>`, `sweep`. Rehearsed on one anvil fork with the wallet's balances (0.0050 ETH, 2.37 USDC, 0.0014
+WETH): 14.64M gas in all, 0.00146 ETH at 0.1 gwei, 0.0018 ETH at the tips the steps pay. The setup steps were run on a
+fork of the head and their state diffs replayed on a fork of the fixture's parent block, because Titan's overrides need
+the block number and the parent state to be the real ones.
 
 ## `Swap.s.sol`
 

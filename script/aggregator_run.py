@@ -216,6 +216,8 @@ def deploy(args):
         env[k] = v
     cmd = ["forge", "script", "script/Deploy.s.sol", "--sig", "runAggregator()", "--rpc-url", RPC, *SIGN,
            "--sender", WALLET, "--priority-gas-price", args.tip, "--with-gas-price", args.max_fee]
+    for lib in args.libraries:  # a library already on chain, `path:Name:address`: forge links it and does not deploy it
+        cmd += ["--libraries", lib]
     if args.broadcast:
         wait_for_base_fee(args.max_base_fee)
         cmd.append("--broadcast")
@@ -263,9 +265,10 @@ def deployment(_):
     d["fee"], d["tickSpacing"] = 500, 10
     chain_key = cast_call(hook, "poolKey()((address,address,uint24,int24,address))")[0]
     chain_key = [x.strip() for x in str(chain_key).strip("()[]").replace("'", "").replace('"', "").split(",")]
-    want = [USDC.lower(), WETH.lower(), "500", "10", hook.lower()]
-    if [x.split()[0].lower() for x in chain_key] != want:
-        raise Fail(f"the pool key on chain is {chain_key}, not {want}")
+    key = [x.split()[0].lower() for x in chain_key]
+    # Every pair the script presets has USDC as one of its two currencies; the other fields are the script's defaults.
+    if key[2:] != ["500", "10", hook.lower()] or USDC.lower() not in key[:2]:
+        raise Fail(f"the pool key on chain is {chain_key}: not a USDC pair at fee 500, tick spacing 10, hook {hook}")
     d["poolId"] = cast_call(hook, "poolId()(bytes32)")[0]
     d["PropAmmReference"] = cast_call(block_ref, "priceReference()(address)")[0]
     d["venues"] = cast_call(d["PropAmmReference"], "venues()(address[])")[0]
@@ -831,7 +834,9 @@ def main():
     common(p)
     p.add_argument("--broadcast", action="store_true")
     p.add_argument("--max-base-fee", default="0.3gwei", help="with --broadcast, wait until the base fee is at most this")
-    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="a Deploy.s.sol parameter")
+    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="a Deploy.s.sol parameter, e.g. PAIR=USDC_CBBTC")
+    p.add_argument("--libraries", action="append", default=[], metavar="PATH:NAME:ADDRESS",
+                   help="a library already deployed, e.g. src/libraries/AggregatorLib.sol:AggregatorLib:0x...; repeatable")
     p.set_defaults(f=deploy)
     p = sub.add_parser("deployment")
     p.set_defaults(f=deployment)

@@ -67,6 +67,7 @@ const BUNDLES: Receipt[] = [
   { size: '1,000 USDC in', tx: '0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115', block: 26494104, builder: 'Titan', path: 'makers', out: '+5.63 bps (0.595721 against 0.595385 WETH)', gas: '1,674,778' },
   { size: '10,000 USDC in', tx: '0x74c10cc39f6749915e0d79e451b960e97c977dec57b76935d409952d3af6bd42', block: 26495331, builder: 'Titan', path: 'makers', out: '+9.48 bps (5.933831 against 5.928212 WETH)', gas: '1,821,852' },
   { size: '5.8803 WETH in (about $10,000), final hook', tx: '0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb', block: 26502249, builder: 'Titan', path: 'makers', out: '+8.35 bps (9,974.996 against 9,966.677 USDC)', gas: '1,939,571' },
+  { size: '0.01685828 cbBTC in (about $1,000), USDC/cbBTC pool', tx: '0x1c398e40ef621fd93d9466cebe92f4e0a1df1160bf8d932f445ec6f521285209', block: 26516735, builder: 'Titan', path: 'makers', out: '+40.15 bps (1,000.674 against 996.673 USDC)', gas: '2,399,059' },
 ]
 
 function ReceiptTable({ rows, first }: { rows: Receipt[]; first: string }) {
@@ -226,13 +227,13 @@ export function ResultsPage() {
         </div>
         <p className="mut mt-6 max-w-3xl text-[13px]">
           For realistic sizes, the input was borrowed from the PoolManager inside one unlock and sold back on v3 in the same transaction, reverting unless the first leg
-          paid more than the v3 quote. These four are Titan bundles, the first three through the first hook and the last through the final one, retried each block so that a stale block cost nothing. The round trip lost money in each, so they
+          paid more than the hook's quote of Uniswap. These five are Titan bundles, the first three through the first hook, the fourth through the final one and the last through a USDC/cbBTC pool of the final code, retried each block so that a stale block cost nothing. The round trip lost money in each, so they
           show the price on the first leg and not a profit.
         </p>
         <div className="card panelpad mt-4">
           <div className="label mb-2">Titan bundles</div>
           <ReceiptTable rows={BUNDLES} first="Size" />
-          <div className="note mt-3">Round trip, as measured: lost 6.9 bps, 4.8 bps, 5.2 bps and 5.3 bps in the four bundles in the order above. In the two $10,000 bundles, the makers’ path beat the best of Uniswap’s three pools by 9.48 bps, about $9.47, and by 8.35 bps, about $8.32.</div>
+          <div className="note mt-3">Round trip, as measured: lost 6.9 bps, 4.8 bps, 5.2 bps, 5.3 bps and 32.0 bps in the five bundles in the order above. In the two $10,000 bundles, the makers’ path beat the best of Uniswap’s three pools by 9.48 bps, about $9.47, and by 8.35 bps, about $8.32. In the USDC/cbBTC bundle, three makers’ updates sat directly before the swap, which filled through Kipseli at 40.15 bps over Uniswap’s best pool for that input, the hookless v4 0.3% pool, about $4.00.</div>
         </div>
       </Reveal>
     </section>
