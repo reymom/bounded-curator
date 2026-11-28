@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""FlashProbe: a $1k-$3k round trip through the vault 2.1 hook inside one PoolManager.unlock, sent as a Titan bundle.
+"""FlashProbe: a $1k-$10k round trip through a vault 2.1 hook inside one PoolManager.unlock, sent as a Titan bundle.
 
     python3 script/probe/send_flash_probe.py deploy [--broadcast]
-    python3 script/probe/send_flash_probe.py fund --probe 0x... --token usdc|weth --amount 2 [--broadcast]
-    python3 script/probe/send_flash_probe.py run --probe 0x... --size-usd 1000 --dir weth-in|usdc-in --max-loss-usd 2
+    python3 script/probe/send_flash_probe.py fund --probe 0x... --token usdc|base --amount 2 [--broadcast]
+    python3 script/probe/send_flash_probe.py run --probe 0x... --size-usd 1000 --dir base-in|usdc-in --max-loss-usd 2
     python3 script/probe/send_flash_probe.py verify <tx hash>
     python3 script/probe/send_flash_probe.py sweep --probe 0x... [--broadcast]
+
+The pair is `--pair usdc-weth` (default, the final USDC/WETH hook) or `--pair usdc-cbbtc`, or `PROBE_PAIR` in the
+environment. `PROBE_HOOK` (or `--hook`) names the hook: the USDC/cbBTC hook has no default, it is the one the
+deployment printed. `--dir` is `usdc-in` or `base-in` (`weth-in` and `cbbtc-in` are the same, checked against the
+pair). `verify` reads the pair from the probe itself (its v3 pool), so it needs no flag.
 
 `deploy`, `fund` and `sweep` print the command they would run and run it only with `--broadcast`. `run` offers one
 signed transaction to Titan's builder as `eth_sendBundle` for the next block, block after block, until it is
@@ -40,11 +45,22 @@ LOCAL = "LIVE_RPC" in os.environ
 RPC = os.environ.get("LIVE_RPC", "https://ethereum-rpc.publicnode.com")
 TITAN_RPC = "https://rpc.titanbuilder.xyz"
 
-# The final hook; PROBE_HOOK=0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888 for the first vault 2.1 hook and its probe.
-HOOK = os.environ.get("PROBE_HOOK", "0x7e8372eedA9938b8f851abBf436af788E77CE888")
-V3_POOL = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
 USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+CBBTC = "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+# The pairs a probe can be built for. USDC is currency0 in each (it sorts first). `v3` is the pool the probe quotes
+# against and sells back on, `v4` the hook's hookless venue (fee, tick spacing; 0, 0 for none), `hook` the default
+# hook: the final USDC/WETH hook, and none for USDC/cbBTC (PROBE_HOOK=0x1Ad15C862bc534F0C82bE4D3f18fAc6cf85f6888
+# is the first vault 2.1 hook and its probe).
+PAIRS = {
+    "usdc-weth": {"hook": "0x7e8372eedA9938b8f851abBf436af788E77CE888", "v3": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+                  "v4": (0, 0), "base": WETH, "base_name": "WETH", "base_dec": 18},
+    "usdc-cbbtc": {"hook": None, "v3": "0x4548280AC92507C9092a511C7396Cbea78FA9E49",
+                   "v4": (3000, 60), "base": CBBTC, "base_name": "cbBTC", "base_dec": 8},
+}
+PAIR = None  # the selected entry of PAIRS, set by select_pair()
+HOOK = None
+V3_POOL = None
 FLASH_EVENT = "FlashProbed(bool,uint256,uint256,uint256,uint256,uint256)"
 # The final hook's PathFilled (venue: 0 makers, 1 v3, 2 v4) and the first vault 2.1 hook's (fresh, v3 quote).
 PATH_EVENTS = {"PathFilled(bytes32,address,uint8,uint256,uint256)": "venue", "PathFilled(bytes32,address,bool,uint256)": "fresh"}
@@ -94,18 +110,39 @@ def wallet():
     return sh(["cast", "wallet", "address", *SIGN])
 
 
-def eth_usd():
-    """USD per ETH from Uniswap v3's spot (token0 USDC, token1 WETH): USDC raw per WETH wei is 2^192 / sqrtP^2."""
-    slot0 = rpc("eth_call", [{"to": V3_POOL, "data": "0x3850c7bd"}, "latest"])
+def select_pair(args=None):
+    """Sets PAIR, HOOK and V3_POOL from `--pair` / PROBE_PAIR and `--hook` / PROBE_HOOK."""
+    global PAIR, HOOK, V3_POOL
+    name = (getattr(args, "pair", None) or os.environ.get("PROBE_PAIR") or "usdc-weth")
+    if name not in PAIRS:
+        raise Fail(f"unknown pair {name}: {', '.join(PAIRS)}")
+    PAIR = dict(PAIRS[name], name=name)
+    HOOK = getattr(args, "hook", None) or os.environ.get("PROBE_HOOK") or PAIR["hook"]
+    V3_POOL = PAIR["v3"]
+
+
+def hook_required():
+    if not HOOK:
+        raise Fail(f"pair {PAIR['name']} has no default hook: pass --hook or set PROBE_HOOK")
+
+
+def base_usd(pool=None, dec=None):
+    """USD per whole base token from the pair's v3 spot (token0 USDC, token1 the base): base raw per USDC raw is
+    sqrtP^2 / 2^192, so USD per base unit is 2^192 / sqrtP^2 (10^dec / 10^6 to whole tokens)."""
+    slot0 = rpc("eth_call", [{"to": pool or V3_POOL, "data": "0x3850c7bd"}, "latest"])
     sqrt_p = int(slot0[2:66], 16)
-    return (1 << 192) * 1e18 / (sqrt_p * sqrt_p) / 1e6
+    return (1 << 192) * 10 ** (dec or PAIR["base_dec"]) / (sqrt_p * sqrt_p) / 1e6
+
+
+def eth_usd():
+    return base_usd()
 
 
 def units(usd, token):
     """Raw units of `token` worth `usd` dollars at v3's spot."""
     if token == USDC:
         return int(usd * 1e6)
-    return int(usd / eth_usd() * 1e18)
+    return int(usd / base_usd() * 10 ** PAIR["base_dec"])
 
 
 def fees(args):
@@ -113,20 +150,23 @@ def fees(args):
 
 
 def deploy(args):
+    hook_required()
+    v4_fee, v4_tick = PAIR["v4"]
     cmd = ["forge", "create", "script/probe/FlashProbe.sol:FlashProbe", "--rpc-url", RPC, "--broadcast", *SIGN,
-           *fees(args), "--constructor-args", HOOK]
+           *fees(args), "--constructor-args", HOOK, V3_POOL, str(v4_fee), str(v4_tick)]
     cmd_print = [c if c not in SIGN or c.startswith("--") else "<keystore-or-key>" for c in cmd]
-    print("forge create FlashProbe, constructor arg: the vault 2.1 hook", HOOK)
+    print(f"forge create FlashProbe, constructor args: hook {HOOK}, v3 pool {V3_POOL}, v4 venue {v4_fee}/{v4_tick}"
+          f" ({PAIR['name']})")
     print("  " + " ".join(cmd_print))
     if args.broadcast:
         print(sh(cmd))
 
 
 def fund(args):
-    token = USDC if args.token == "usdc" else WETH
-    amount = int(float(args.amount) * (1e6 if args.token == "usdc" else 1e18))
+    token = USDC if args.token == "usdc" else PAIR["base"]
+    amount = int(float(args.amount) * 10 ** (6 if args.token == "usdc" else PAIR["base_dec"]))
     steps = []
-    if args.token == "weth":
+    if token == WETH:
         steps.append(["cast", "send", WETH, "deposit()", "--value", str(amount)])
     steps.append(["cast", "send", token, "transfer(address,uint256)", args.probe, str(amount)])
     for s in steps:
@@ -139,7 +179,7 @@ def fund(args):
 
 
 def sweep(args):
-    for token in (USDC, WETH):
+    for token in (USDC, PAIR["base"]):
         cmd = ["cast", "send", args.probe, "sweep(address)", token, "--rpc-url", RPC, *SIGN, *fees(args)]
         print(f"  cast send {args.probe} 'sweep(address)' {token} --rpc-url ... --keystore ... {' '.join(fees(args))}")
         if args.broadcast:
@@ -172,10 +212,12 @@ def apply_fixture(args):
 # ---------------------------------------------------------------- run
 
 def run(args):
+    if args.dir in ("weth-in", "cbbtc-in") and args.dir[:-3].upper() != PAIR["base_name"].upper():
+        raise Fail(f"--dir {args.dir} does not fit the pair {PAIR['name']}")
     if args.dir == "usdc-in":
         zero_for_one, token_a = "true", USDC
     else:
-        zero_for_one, token_a = "false", WETH
+        zero_for_one, token_a = "false", PAIR["base"]
     amount_in = units(args.size_usd, token_a)
     max_loss = units(args.max_loss_usd, token_a)
     me = wallet()
@@ -183,7 +225,7 @@ def run(args):
     eth = int(rpc("eth_getBalance", [me, "latest"]), 16)
     need_eth = GAS_LIMIT * to_wei(args.max_fee)
     print(f"{args.dir}: {amount_in} raw in (about ${args.size_usd}), max loss {max_loss} raw (${args.max_loss_usd}), "
-          f"probe holds {balance_a} raw of token A, ETH/USD {eth_usd():.2f}")
+          f"probe holds {balance_a} raw of token A, {PAIR['base_name']}/USD {base_usd():.2f}")
     if balance_a < max_loss:
         print("warning: the probe holds less of token A than max loss; the shortfall is paid from that balance, "
               "so a run with a larger loss than the balance reverts (and costs nothing)")
@@ -269,6 +311,20 @@ def load_unlock_verifier():
     return mod
 
 
+def detect_pair(probe):
+    """The pair of a probe from its v3 pool (every FlashProbe has `V3_POOL()`); the selected pair when it cannot say."""
+    try:
+        pool = call(probe, "V3_POOL()(address)").lower()
+    except Fail:
+        return
+    for name, p in PAIRS.items():
+        if p["v3"].lower() == pool:
+            global PAIR, V3_POOL
+            PAIR, V3_POOL = dict(p, name=name), p["v3"]
+            return
+    raise Fail(f"the probe's v3 pool {pool} is of no known pair")
+
+
 def verify(args):
     vu = load_unlock_verifier()
     names = {a: n for n, a in vu.MAKERS}
@@ -281,6 +337,7 @@ def verify(args):
     block = rpc("eth_getBlockByNumber", [receipt["blockNumber"], True])
     index = int(receipt["transactionIndex"], 16)
     probe = receipt["to"].lower()
+    detect_pair(probe)
     builder = bytes.fromhex(block["extraData"][2:]).decode("utf-8", "replace")
     gas_used, price = int(receipt["gasUsed"], 16), int(receipt["effectiveGasPrice"], 16)
     print(f"block {int(block['number'], 16)}  builder {builder!r}  probe tx at index {index} of "
@@ -306,7 +363,14 @@ def verify(args):
     path_topics = {keccak_text(sig): layout for sig, layout in PATH_EVENTS.items()}
     transfer_topic = keccak_text("Transfer(address,address,uint256)")
     flash = next((lg for lg in receipt["logs"] if lg["topics"][0] == flash_topic and lg["address"].lower() == probe), None)
-    path = next((lg for lg in receipt["logs"] if lg["topics"][0] in path_topics and lg["address"].lower() == HOOK.lower()), None)
+    v4_topic = keccak_text("V4Quoted(uint256)")
+    try:
+        hook = sh(["cast", "call", probe, "poolKey()(address,address,uint24,int24,address)", "--rpc-url", RPC]).split()[-1].lower()
+    except Fail:
+        hook = (HOOK or "").lower()
+    path = next((lg for lg in receipt["logs"] if lg["topics"][0] in path_topics
+                 and (not hook or lg["address"].lower() == hook)), None)
+    v4_log = next((lg for lg in receipt["logs"] if lg["topics"][0] == v4_topic and lg["address"].lower() == probe), None)
     if not flash:
         raise Fail("no FlashProbed event: the transaction did not complete the round trip")
     d = flash["data"][2:]
@@ -320,11 +384,17 @@ def verify(args):
         print(f"\nPathFilled (the hook): {'makers' if fresh else 'v3'}  v3Quote {int(path['data'][66:130], 16)}")
     else:
         print("\nno PathFilled from the hook in the receipt")
-    out_dec, a_dec = (18, 6) if zero_for_one else (6, 18)
-    print(f"direction {'usdc-in' if zero_for_one else 'weth-in'}  amount in {amount_in / 10 ** a_dec}"
-          f" ({'USDC' if zero_for_one else 'WETH'})")
+    b_dec, b_name = PAIR["base_dec"], PAIR["base_name"]
+    out_dec, a_dec = (b_dec, 6) if zero_for_one else (6, b_dec)
+    print(f"direction {'usdc-in' if zero_for_one else b_name.lower() + '-in'}  amount in {amount_in / 10 ** a_dec}"
+          f" ({'USDC' if zero_for_one else b_name})")
     print(f"first leg out {first_out / 10 ** out_dec}  v3 quote {quote / 10 ** out_dec}  "
           f"vs the v3 quote {(first_out - quote) / quote * 1e4:+.2f} bps")
+    if v4_log:
+        v4 = int(v4_log["data"][2:66], 16)
+        best = max(quote, v4)
+        print(f"hookless v4 quote {v4 / 10 ** out_dec}  vs Uniswap's best of the two "
+              f"{(first_out - best) / best * 1e4:+.2f} bps")
     print(f"back on v3 {back / 10 ** a_dec}  round trip loss {shortfall / 10 ** a_dec} "
           f"= {shortfall / amount_in * 1e4:.2f} bps of the amount")
     touched = {}
@@ -345,6 +415,8 @@ def main():
     def p(name, fn):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
+        s.add_argument("--pair", choices=list(PAIRS), help="default: PROBE_PAIR, else usdc-weth")
+        s.add_argument("--hook", help="default: PROBE_HOOK, else the pair's final hook")
         return s
 
     def fee_args(s):
@@ -357,7 +429,8 @@ def main():
     s = p("fund", fund)
     fee_args(s)
     s.add_argument("--probe", required=True)
-    s.add_argument("--token", choices=["usdc", "weth"], required=True)
+    s.add_argument("--token", choices=["usdc", "base", "weth", "cbbtc"], required=True,
+                   help="base, weth and cbbtc are the pair's non-USDC token")
     s.add_argument("--amount", required=True, help="in whole tokens")
     s.add_argument("--broadcast", action="store_true")
     s = p("sweep", sweep)
@@ -368,7 +441,7 @@ def main():
     fee_args(s)
     s.add_argument("--probe", required=True)
     s.add_argument("--size-usd", type=float, required=True)
-    s.add_argument("--dir", choices=["weth-in", "usdc-in"], required=True)
+    s.add_argument("--dir", choices=["usdc-in", "base-in", "weth-in", "cbbtc-in"], required=True)
     s.add_argument("--max-loss-usd", type=float, default=2.0)
     s.add_argument("--max-blocks", type=int, default=300)
     s.add_argument("--dry-run", action="store_true")
@@ -378,6 +451,7 @@ def main():
     s.add_argument("--fixture", required=True)
     args = ap.parse_args()
     try:
+        select_pair(args)
         args.fn(args)
     except Fail as e:
         sys.exit(str(e))
