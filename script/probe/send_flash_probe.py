@@ -56,7 +56,11 @@ PAIRS = {
     "usdc-weth": {"hook": "0x7e8372eedA9938b8f851abBf436af788E77CE888", "v3": "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
                   "v4": (0, 0), "base": WETH, "base_name": "WETH", "base_dec": 18},
     "usdc-cbbtc": {"hook": None, "v3": "0x4548280AC92507C9092a511C7396Cbea78FA9E49",
-                   "v4": (3000, 60), "base": CBBTC, "base_name": "cbBTC", "base_dec": 8},
+                   "v4": (3000, 60), "base": CBBTC, "base_name": "cbBTC", "base_dec": 8,
+                   # Fermi's quote address for this pair, and the contract its price updates are direct calls to
+                   # (Titan's override holds its state there), which neither Titan's list nor the verifier names.
+                   "names": {"0xf6d5b2fefec7b420d9990b95790adfd3d4c4f977": "Fermi",
+                             "0x10e1a2b624e14ac59426199e520320313a98b0be": "Fermi"}},
 }
 PAIR = None  # the selected entry of PAIRS, set by select_pair()
 HOOK = None
@@ -338,6 +342,7 @@ def verify(args):
     index = int(receipt["transactionIndex"], 16)
     probe = receipt["to"].lower()
     detect_pair(probe)
+    names.update(PAIR.get("names", {}))
     builder = bytes.fromhex(block["extraData"][2:]).decode("utf-8", "replace")
     gas_used, price = int(receipt["gasUsed"], 16), int(receipt["effectiveGasPrice"], 16)
     print(f"block {int(block['number'], 16)}  builder {builder!r}  probe tx at index {index} of "
