@@ -1,0 +1,15 @@
+block 26516735  builder 'Titan (titanbuilder.xyz)'  probe tx at index 32 of 556  status 1
+gas 2399059  price 0.0931 gwei  cost 0.000223 ETH
+    28 update  Fermi      via direct  0x8affbc7ed7c9532cad2009a04976244a5d2a3c701bc0cf153efe1beb12167d0a
+    29 update  Kipseli    via registry  0x70bf5aea5fff600728097dd5176f93e01ecf157a55a71dbeb885d9f4f2fccac7
+    30 update  Metric     via direct  0xe573512d8145be20ede443bff3982fc515f992b04d187fca68b4dd18fcb1ab3a
+    31 update  Metric     via direct  0x2916ce32784b649dbd2501732d4ddf2dec1f1cde6261e792bb1d1147fd33cafa
+  (32 transactions before the probe's; makers updated before it: 3)
+
+PathFilled (the hook): makers  v3Quote 988258045  v4Quote 996673236
+direction cbbtc-in  amount in 0.01685828 (cbBTC)
+first leg out 1000.67441  v3 quote 988.258045  vs the v3 quote +125.64 bps
+hookless v4 quote 996.673236  vs Uniswap's best of the two +40.15 bps
+back on v3 0.01680435  round trip loss 5.393e-05 = 31.99 bps of the amount
+makers moving tokens in the transaction: Fermi, Kipseli, Metric
+updates landed before the transaction for 3 makers: Fermi, Kipseli, Metric
