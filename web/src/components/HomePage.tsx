@@ -25,7 +25,7 @@ export function HomePage() {
 
       <section className="mt-4">
         <BlockAnimation />
-        <p className="note mt-2 !text-[11px]">Mainnet block 26,495,331, built by Titan.</p>
+        <p className="note mt-2 !text-[11px]">Mainnet block 26,502,249, built by Titan. A swap of 5.88 WETH (about $10,000) at position 70, filled through Tempest, paid 9,974.996 USDC against 9,966.677 from Uniswap’s best pool.</p>
       </section>
 
       <section className="mt-12">

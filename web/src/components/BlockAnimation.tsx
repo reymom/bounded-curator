@@ -6,11 +6,11 @@ type Tx = { index: number; hash: string; from: string; to: string | null; kind: 
 type BlockData = {
   block: { number: number; builder: string; txCount: number }
   swap: {
-    hash: string; index: number; usdcIn: number; wethOut: number; updates: number[]
-    dust: Array<{ maker: string; usdcIn: number }>
-    fill: { maker: string; usdcIn: number }
+    hash: string; index: number; tokenIn: string; tokenOut: string; amountIn: number; amountOut: number; updates: number[]
+    dust: Array<{ maker: string; amountIn: number }>
+    fill: { maker: string; amountIn: number }
   }
-  uniswap: { best: string; wethOut: number }
+  uniswap: { best: string; out: number }
   bps: number
   txs: Tx[]
 }
@@ -75,7 +75,7 @@ export function BlockAnimation() {
 
   useEffect(() => {
     let off = false
-    fetch('./data/block_26495331.json').then((r) => (r.ok ? r.json() : null)).then((j) => { if (!off && j) setData(j) }).catch((e) => console.debug('block data', e))
+    fetch('./data/block_26502249.json').then((r) => (r.ok ? r.json() : null)).then((j) => { if (!off && j) setData(j) }).catch((e) => console.debug('block data', e))
     return () => { off = true }
   }, [])
 
@@ -139,8 +139,8 @@ export function BlockAnimation() {
   const landed = t >= T.land
   const showResult = t >= T.result
   const r = ease((t - T.result) / (T.resultEnd - T.result))
-  const hookOutAmt = swap.wethOut
-  const uniOut = data.uniswap.wethOut
+  const hookOutAmt = swap.amountOut
+  const uniOut = data.uniswap.out
   const swapAtHook = prog(T.swapIn, 0.7)
   const dustP = (i: number) => prog(T.dust0 + i * T.dustStep, T.dustTravel)
   const updP = (j: number) => prog(T.upd0 + j * T.updStep, T.updTravel)
@@ -154,7 +154,7 @@ export function BlockAnimation() {
   const position = !landed ? Math.min(data.block.txCount, filled) : swap.index
   const captions = [
     `Titan builds block ${fmtInt(data.block.number)}, ${data.block.txCount} transactions in order.`,
-    `A ${fmtInt(swap.usdcIn)} USDC swap through the pool. In beforeSwap the hook sells ${fmt(swap.dust[0].usdcIn, 1)} USDC to each of ${makers.length} makers.`,
+    `A ${fmt(swap.amountIn, 2)} ${swap.tokenIn} swap through the pool. In beforeSwap the hook sells ${fmt(swap.dust[0].amountIn, swap.tokenIn === 'WETH' ? 5 : 1)} ${swap.tokenIn} to each of ${makers.length} makers.`,
     `The builder places the updates of ${nUpd} makers directly above the swap, at positions ${swap.updates[0]} to ${swap.updates[nUpd - 1]}.`,
     `The swap lands at position ${swap.index} and fills through ${swap.fill.maker}.`,
   ]
@@ -164,7 +164,7 @@ export function BlockAnimation() {
     <div>
       <div className="flex items-baseline justify-between gap-3 mb-1.5">
         <span className="text-[13px] mut">{label}</span>
-        <span className={'mono text-[17px] sm:text-[20px] ' + (hot ? 'c-lime' : '')}>{fmt(value * shown, 6)} <span className="text-[11px] mut">WETH</span></span>
+        <span className={'mono text-[17px] sm:text-[20px] ' + (hot ? 'c-lime' : '')}>{fmt(value * shown, swap.tokenOut === 'USDC' ? 2 : 6)} <span className="text-[11px] mut">{swap.tokenOut}</span></span>
       </div>
       <div className="h-[10px] rounded-full overflow-hidden" style={{ background: 'var(--line)' }}>
         <div className="h-full rounded-full" style={{ width: (shown * 100) + '%', background: hot ? 'var(--lime)' : 'var(--dim)', boxShadow: hot && shown > 0.9 ? '0 0 14px var(--lime)' : 'none' }} />
@@ -248,7 +248,7 @@ export function BlockAnimation() {
         {fillP > 0 && <path d={`M${fillA.x},${fillA.y} C${fillC1.x},${fillC1.y} ${fillC2.x},${fillC2.y} ${fillB.x},${fillB.y}`} fill="none" stroke="var(--lime)" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.7" />}
         {fillP > 0 && fillP < 1 && dot(bez(fillA, fillC1, fillC2, fillB, fillP), 'var(--lime)', 'fill', 5.5)}
 
-        {station(L.swapSt, 'Swap', narrow ? '10,000 USDC' : fmtInt(swap.usdcIn) + ' USDC, Universal Router', swapAtHook > 0, 'var(--cyan)')}
+        {station(L.swapSt, 'Swap', fmt(swap.amountIn, 2) + ' ' + swap.tokenIn + (narrow ? '' : ', flash-borrowed'), swapAtHook > 0, 'var(--cyan)')}
         {station(L.hookSt, 'Hook', 'beforeSwap', swapAtHook >= 1, 'var(--cyan)')}
         {swapAtHook > 0 && swapAtHook < 1 && dot(lerp(swapOut, hookIn, swapAtHook), 'var(--cyan)', 'sw', 5)}
 
@@ -297,7 +297,7 @@ export function BlockAnimation() {
         </div>
 
         <div className="subcard p-3 min-w-0" style={{ opacity: showResult ? 1 : 0.35, transition: 'opacity .4s' }}>
-          <div className="label mb-2">{fmtInt(swap.usdcIn)} USDC in, WETH out</div>
+          <div className="label mb-2">{fmt(swap.amountIn, 2)} {swap.tokenIn} in, {swap.tokenOut} out</div>
           <div className="grid gap-3">
             <Bar label={'Uniswap pool (' + data.uniswap.best.replace('Uniswap ', '') + ')'} value={uniOut} shown={showResult ? r : 0} />
             <Bar label="With the hook" value={hookOutAmt} shown={showResult ? r : 0} hot />
