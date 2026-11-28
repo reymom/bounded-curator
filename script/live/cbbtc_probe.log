@@ -1,0 +1,8 @@
+forge create FlashProbe, constructor args: hook 0x33283A1c278C514BABaA68742531Aea13952e888, v3 pool 0x4548280AC92507C9092a511C7396Cbea78FA9E49, v4 venue 3000/60 (usdc-cbbtc)
+  forge create script/probe/FlashProbe.sol:FlashProbe --rpc-url https://ethereum-rpc.publicnode.com --broadcast --keystore <keystore-or-key> --password-file <keystore-or-key> --priority-gas-price 0.02gwei --gas-price 0.2gwei --constructor-args 0x33283A1c278C514BABaA68742531Aea13952e888 0x4548280AC92507C9092a511C7396Cbea78FA9E49 3000 60
+Compiling 23 files with Solc 0.8.26
+Solc 0.8.26 finished in 224.56ms
+Compiler run successful!
+Deployer: 0x8dB6f549d141271e8c328836863ED4f94C34Ce9F
+Deployed to: 0xeb114f40dc693F295a8Fe590f7Cc9e56a9fE1C1c
+Transaction hash: 0xa230f6cb0f6a75fe362381c8593c15a151e8c3ca26848b22fbcd1fdb5cf87a72

@@ -1,0 +1,101 @@
+=== cbBTC-in $1000 at 16:00 UTC ===
+cbbtc-in: 1685668 raw in (about $1000.0), max loss 5899 raw ($3.5), probe holds 7000 raw of token A, cbBTC/USD 59323.66
+head 26514788, base fee 0.065 gwei, max fee 0.200, tip 0.050
+attempt 0: not in block 26514789
+attempt 10: not in block 26514799
+attempt 20: not in block 26514809
+attempt 30: not in block 26514819
+attempt 40: not in block 26514829
+attempt 50: not in block 26514839
+attempt 60: not in block 26514849
+attempt 70: not in block 26514859
+attempt 80: not in block 26514869
+attempt 90: not in block 26514879
+attempt 100: not in block 26514889
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/site-packages/urllib3/connection.py", line 239, in _new_conn
+    sock = connection.create_connection(
+        (self._dns_host, self.port),
+    ...<2 lines>...
+        socket_options=self.socket_options,
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/util/connection.py", line 60, in create_connection
+    for res in socket.getaddrinfo(host, port, family, socket.SOCK_STREAM):
+               ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socket.py", line 989, in getaddrinfo
+    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):
+               ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+socket.gaierror: [Errno -3] Temporary failure in name resolution
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 793, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 494, in _make_request
+    raise new_e
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 470, in _make_request
+    self._validate_conn(conn)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 1125, in _validate_conn
+    conn.connect()
+    ~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/site-packages/urllib3/connection.py", line 827, in connect
+    self.sock = sock = self._new_conn()
+                       ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/site-packages/urllib3/connection.py", line 246, in _new_conn
+    raise NameResolutionError(self.host, self, e) from e
+urllib3.exceptions.NameResolutionError: HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/site-packages/requests/adapters.py", line 696, in send
+    resp = conn.urlopen(
+        method=request.method,
+    ...<9 lines>...
+        chunked=chunked,
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/connectionpool.py", line 847, in urlopen
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+  File "/usr/lib/python3.14/site-packages/urllib3/util/retry.py", line 555, in increment
+    raise MaxRetryError(_pool, url, reason) from reason  # type: ignore[arg-type]
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+urllib3.exceptions.MaxRetryError: HTTPSConnectionPool(host='ethereum-rpc.publicnode.com', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)"))
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 561, in <module>
+    main()
+    ~~~~^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 555, in main
+    args.fn(args)
+    ~~~~~~~^^^^^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 357, in run
+    while head() < target:
+          ~~~~^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 99, in head
+    return int(rpc("eth_blockNumber", []), 16)
+               ~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/reymum/Projects/crypto/ethereum/uhi11-hookathon/bc-multipair/script/probe/send_flash_probe.py", line 88, in rpc
+    r = requests.post(url or RPC, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=30).json()
+        ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/site-packages/requests/api.py", line 134, in post
+    return request("post", url, data=data, json=json, **kwargs)
+  File "/usr/lib/python3.14/site-packages/requests/api.py", line 71, in request
+    return session.request(method=method, url=url, **kwargs)
+           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/site-packages/requests/sessions.py", line 651, in request
+    resp = self.send(prep, **send_kwargs)
+  File "/usr/lib/python3.14/site-packages/requests/sessions.py", line 784, in send
+    r = adapter.send(request, **kwargs)
+  File "/usr/lib/python3.14/site-packages/requests/adapters.py", line 729, in send
+    raise ConnectionError(e, request=request)
+requests.exceptions.ConnectionError: HTTPSConnectionPool(host='ethereum-rpc.publicnode.com', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("HTTPSConnection(host='ethereum-rpc.publicnode.com', port=443): Failed to resolve 'ethereum-rpc.publicnode.com' ([Errno -3] Temporary failure in name resolution)"))
