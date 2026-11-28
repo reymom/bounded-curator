@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { config } from '../config'
 import { fmt, fmtInt, money } from '../lib/format'
+import { PriceBySize } from './PriceBySize'
 import { Reveal, SectionHead } from './ui'
 
 type Stat = { median: number; p10: number; p90: number; win: number; worst: number }
@@ -203,6 +204,10 @@ export function ResultsPage() {
           </div>
         </Reveal>
       )}
+
+      <Reveal className="mt-10">
+        <PriceBySize />
+      </Reveal>
 
       <Reveal className="mt-10">
         <div className="flex items-baseline justify-between gap-3 flex-wrap">
