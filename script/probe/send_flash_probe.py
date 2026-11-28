@@ -2,6 +2,7 @@
 """FlashProbe: a $1k-$10k round trip through a vault 2.1 hook inside one PoolManager.unlock, sent as a Titan bundle.
 
     python3 script/probe/send_flash_probe.py deploy [--broadcast]
+    python3 script/probe/send_flash_probe.py buy-base [--usdc 2.37] [--weth 0.0014] [--slippage-bps 100] [--broadcast]
     python3 script/probe/send_flash_probe.py fund --probe 0x... --token usdc|base --amount 2 [--broadcast]
     python3 script/probe/send_flash_probe.py run --probe 0x... --size-usd 1000 --dir base-in|usdc-in --max-loss-usd 2
     python3 script/probe/send_flash_probe.py verify <tx hash>
@@ -168,7 +169,7 @@ def deploy(args):
 
 def fund(args):
     token = USDC if args.token == "usdc" else PAIR["base"]
-    amount = int(float(args.amount) * 10 ** (6 if args.token == "usdc" else PAIR["base_dec"]))
+    amount = round(float(args.amount) * 10 ** (6 if args.token == "usdc" else PAIR["base_dec"]))
     steps = []
     if token == WETH:
         steps.append(["cast", "send", WETH, "deposit()", "--value", str(amount)])
@@ -188,6 +189,94 @@ def sweep(args):
         print(f"  cast send {args.probe} 'sweep(address)' {token} --rpc-url ... --keystore ... {' '.join(fees(args))}")
         if args.broadcast:
             sh(cmd)
+
+
+SWAP_ROUTER = "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45"  # Uniswap SwapRouter02
+QUOTER_V2 = "0x61fFE014bA17989E743c5F6cB21bF9697530B21e"
+TIERS = (100, 500, 3000, 10000)
+
+
+def v3_path(*hops):
+    """Packed path: token, fee, token, fee, token."""
+    return "0x" + "".join(format(h, "06x") if isinstance(h, int) else h[2:].lower() for h in hops)
+
+
+def quote_single(token_in, token_out, fee, amount):
+    out = sh(["cast", "call", QUOTER_V2, "quoteExactInputSingle((address,address,uint256,uint24,uint160))(uint256,uint160,uint32,uint256)",
+              f"({token_in},{token_out},{amount},{fee},0)", "--rpc-url", RPC])
+    return int(out.split()[0])
+
+
+def quote_path(path, amount):
+    out = sh(["cast", "call", QUOTER_V2, "quoteExactInput(bytes,uint256)(uint256,uint160[],uint32[],uint256)", path, str(amount), "--rpc-url", RPC])
+    return int(out.split()[0])
+
+
+def best_route(token_in, token_out, amount):
+    """The best direct v3 pool of the two tokens by an on-chain quote, or through USDC when that pays more:
+    (quote, calldata of the SwapRouter02 call without the slippage floor, description)."""
+    cands = []
+    for fee in TIERS:
+        try:
+            cands.append((quote_single(token_in, token_out, fee, amount), ("single", fee), f"direct {fee / 1e4:g}%"))
+        except Fail:
+            pass
+    if USDC not in (token_in, token_out):
+        for f1 in (500,):  # the deep USDC/WETH tier
+            for f2 in (500, 3000):
+                try:
+                    path = v3_path(token_in, f1, USDC, f2, token_out)
+                    cands.append((quote_path(path, amount), ("path", path), f"via USDC {f1 / 1e4:g}% then {f2 / 1e4:g}%"))
+                except Fail:
+                    pass
+    if not cands:
+        raise Fail(f"no Uniswap v3 route from {token_in} to {token_out}")
+    return max(cands, key=lambda c: c[0])
+
+
+def buy_base(args):
+    """Sells the wallet's USDC, and optionally WETH, for the pair's base token on Uniswap v3 through SwapRouter02:
+    the best pool by an on-chain quote, one `multicall`, the slippage floor taken from the same quote."""
+    base = PAIR["base"]
+    me = wallet()
+    usdc_in = int(float(args.usdc) * 1e6) if args.usdc is not None else int(call(USDC, "balanceOf(address)(uint256)", me))
+    weth_in = int(float(args.weth) * 1e18) if args.weth else 0
+    legs = []  # (token, amount)
+    if usdc_in and base != USDC:
+        legs.append((USDC, usdc_in))
+    if weth_in and base != WETH:
+        legs.append((WETH, weth_in))
+    if not legs:
+        raise Fail("nothing to buy with")
+    calls, total_out = [], 0
+    for token, amount in legs:
+        bal = int(call(token, "balanceOf(address)(uint256)", me))
+        if bal < amount:
+            raise Fail(f"the wallet holds {bal} raw of {token}, less than {amount}")
+        out, route, desc = best_route(token, base, amount)
+        floor = out * (10_000 - args.slippage_bps) // 10_000
+        total_out += out
+        if route[0] == "single":
+            data = sh(["cast", "calldata", "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
+                       f"({token},{base},{route[1]},{me},{amount},{floor},0)"])
+        else:
+            data = sh(["cast", "calldata", "exactInput((bytes,address,uint256,uint256))", f"({route[1]},{me},{amount},{floor})"])
+        calls.append((token, amount, data))
+        print(f"  sell {amount} raw of {token}: quote {out} raw {PAIR['base_name']} ({desc}), floor {floor} at {args.slippage_bps} bps")
+    print(f"  quoted total {total_out} raw {PAIR['base_name']} = {total_out / 10 ** PAIR['base_dec']}")
+    steps = []
+    for token, amount, _ in calls:
+        if int(call(token, "allowance(address,address)(uint256)", me, SWAP_ROUTER)) < amount:
+            steps.append(["cast", "send", token, "approve(address,uint256)", SWAP_ROUTER, str(amount)])
+    steps.append(["cast", "send", SWAP_ROUTER, "multicall(bytes[])", "[" + ",".join(d for _, _, d in calls) + "]"])
+    for st in steps:
+        full = st + ["--rpc-url", RPC, "--timeout", "300", *SIGN, *fees(args)]
+        shown = st[:4] if st[3].startswith("multicall") else st
+        print("  " + " ".join(shown) + (" ..." if st[3].startswith("multicall") else "") + " --rpc-url ... --keystore ... " + " ".join(fees(args)))
+        if args.broadcast:
+            sh(full)
+    if args.broadcast:
+        print("base token balance:", call(base, "balanceOf(address)(uint256)", me))
 
 
 def apply_fixture(args):
@@ -437,6 +526,12 @@ def main():
     s.add_argument("--token", choices=["usdc", "base", "weth", "cbbtc"], required=True,
                    help="base, weth and cbbtc are the pair's non-USDC token")
     s.add_argument("--amount", required=True, help="in whole tokens")
+    s.add_argument("--broadcast", action="store_true")
+    s = p("buy-base", buy_base)
+    fee_args(s)
+    s.add_argument("--usdc", help="whole USDC to sell (default: the wallet's balance)")
+    s.add_argument("--weth", help="whole WETH to sell too (default: none)")
+    s.add_argument("--slippage-bps", type=int, default=100, help="floor under the on-chain quote")
     s.add_argument("--broadcast", action="store_true")
     s = p("sweep", sweep)
     fee_args(s)
