@@ -142,7 +142,7 @@ Ethereum mainnet.
 
 ```
 git submodule update --init --recursive
-forge test -j1                              # 522 passed, 1 skipped (the scorecard, which needs SCORECARD_FIXTURE)
+forge test -j1                              # 526 passed, 1 skipped (the scorecard, which needs SCORECARD_FIXTURE)
 forge test -j1 --no-match-contract Fork     # unit tests only, no network
 forge build --sizes                         # AggregatorVaultHook is 24,570 bytes of the 24,576 limit
 ```
