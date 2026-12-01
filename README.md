@@ -88,7 +88,7 @@ async function ethCall(to: string, data: Hex, tag: string, makers?: MakerState):
 
 ## The bound
 
-A swap's output is at least the baseline quote taken inside the same transaction, before gas. The baseline is the better of the hook's quotes of Uniswap v3 and, for the pairs that have one, a hookless v4 pool, for the whole input. Gas is outside the bound: an attempt uses more gas than a direct Uniswap swap, as Limits says. No invariant test targets the bound. The tests below assert it by comparing the swap's output with what the test itself gets from a direct Uniswap swap of the same input at the same state, and most of the fork tests also assert that the hook's quote equals that output.
+A swap's output is at least the baseline quote taken inside the same transaction, before gas. The baseline is the better of the hook's quotes of Uniswap v3 and, for the pairs that have one, a hookless v4 pool, for the whole input. Gas is outside the bound: an attempt uses more gas than a direct Uniswap swap, as Limits says. An invariant test targets it, `test/AggregatorVaultHook.bound.invariant.t.sol`, on a local PoolManager with the mock v3 pool, the mock makers and a hookless v4 pool, once with both venues and once with v3 alone. Its handler swaps in both directions at random sizes and at gas prices from zero to 200 gwei, while the makers move between tighter and wider than Uniswap, lose their quorum, stop quoting after the dust sale, revert every sale or misbehave, the two Uniswap pools move, blocks pass and somebody else reads the reference first; before each swap it takes the baseline itself, with a swap of each venue that it undoes, and counts the swaps that pay less. Each configuration runs 64 sequences of 256 calls with no violation, and `forge test -vv` prints the path counts of the last sequence, which change from run to run: in one run the vault with both venues had 55 swaps, 21 filled through the makers and 34 by the baseline (16 on v3, 18 on v4, 5 of them turned away by the gas gate), and the vault with v3 alone had 58, 31 through the makers and 27 on v3. The tests below also assert the bound, by comparing the swap's output with what the test itself gets from a direct Uniswap swap of the same input at the same state, and most of the fork tests also assert that the hook's quote equals that output.
 
 `test/AggregatorVaultHook.v3.t.sol`:
 
@@ -240,7 +240,7 @@ Ethereum mainnet.
 
 ```
 git submodule update --init --recursive
-forge test -j1                              # 526 passed, 1 skipped (the scorecard, which needs SCORECARD_FIXTURE)
+forge test -j1                              # 530 passed, 1 skipped (the scorecard, which needs SCORECARD_FIXTURE)
 forge test -j1 --no-match-contract Fork     # unit tests only, no network
 forge build --sizes                         # AggregatorVaultHook is 24,570 bytes of the 24,576 limit
 ```
