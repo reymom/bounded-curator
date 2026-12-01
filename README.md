@@ -1,6 +1,23 @@
 # Bounded Curator
 
-Bounded Curator is a Uniswap v4 pool whose hook is also its vault, built so that swaps on the pool reach the propAMM makers of Ethereum. A maker's price exists on-chain only when a block builder places the maker's quote update in front of a transaction that trades with that maker, and the hook's own dust sale in `beforeSwap` is that trade. So an ordinary Universal Router swap, with standard calldata and the gas estimate of the wallet, gets the makers' fresh price in blocks built by Titan, Quasar and BuilderNet, and Uniswap's own price everywhere else. Uniswap's aggregator hooks cover many venues but not propAMMs, for exactly this reason: a hook that only reads a maker in a block where nobody has traded with it finds a refusal. UHI11 Hookathon, project HK-UHI11-1277.
+![Replay of mainnet block 26,502,249, built by Titan: the updates of four makers at positions 66 to 69, the swap of 5.88 WETH at position 70, 9,974.97 USDC with the hook against 9,966.66 from Uniswap's v3 0.05% pool, +8.35 bps](docs/media/replay.gif)
+
+Bounded Curator is a Uniswap v4 pool whose hook is also its vault, and the hook curates each swap between the propAMM makers of Ethereum and Uniswap. In `beforeSwap` it quotes Uniswap (v3 and, for the pairs that have one, a hookless v4 pool) and takes the better quote as the baseline. If a gas gate passes, it sells dust to each maker so that a cooperating builder places the makers' price updates directly before the swap, reads the fresh prices and fills through the best maker. If that does not beat the baseline, the attempt is undone and the swap gets Uniswap's price, so a swap's output is at least Uniswap's quote taken inside the same transaction, before gas. Uniswap could not reach these makers before because a maker's price exists on-chain only when a block builder places the maker's quote update in front of a transaction that trades with that maker, and the hook's own dust sale is that trade. Uniswap's aggregator hooks cover many venues but not propAMMs, for exactly this reason: a hook that only reads a maker in a block where nobody has traded with it finds a refusal. An ordinary swap through Uniswap's own Universal Router, with standard calldata and the gas estimate of the wallet, gets the makers' fresh price in blocks built by Titan, Quasar and BuilderNet, and Uniswap's own price everywhere else.
+
+UHI11 Hookathon, project HK-UHI11-1277.
+
+## Results
+
+- Final hook, mainnet, block [26,502,249](https://etherscan.io/block/26502249): a swap of 5.8803 WETH (about $10,000) paid 9,974.996 USDC against 9,966.677 from Uniswap's best pool at the parent block, +8.35 bps, about $8.32 ([`0xac633a64…9085eb`](https://etherscan.io/tx/0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb)). It was a Titan bundle, not a public-mempool swap.
+- USDC/cbBTC pool, mainnet, block [26,516,735](https://etherscan.io/block/26516735): a swap of 0.01685828 cbBTC (about $1,000) paid 1,000.674 USDC against 996.673 from Uniswap's best pool, +40.15 bps, about $4.00 ([`0x1c398e40…285209`](https://etherscan.io/tx/0x1c398e40ef621fd93d9466cebe92f4e0a1df1160bf8d932f445ec6f521285209)). Also a Titan bundle, offered in about 920 blocks before one included it.
+- Fork scorecard, not mainnet receipts: measured on a fork, 171 states of one night, the hook against the best Uniswap alternative chosen after gas. The median after gas at the base fee, USDC in / WETH in, is +4.98, +4.84 bps at $10,000 (the hook pays more in 87%, 81% of the states) and +11.29, +12.23 bps at $50,000 (93%, 93%). <!-- numbers: scorecard -->
+- Public mempool: six swaps of 1 USDC and 0.0006 WETH through vault 2.1, each with the gas limit that a public node returns from `eth_estimateGas`. All six paid at least the v3 quote taken inside the same transaction, none reverted, and four went through the makers. The final hook's first public swap paid exactly the v3 quote taken inside the transaction.
+
+Links:
+
+- [Site](SITE_URL)
+- [Video](VIDEO_URL)
+- [The final hook on Etherscan](https://etherscan.io/address/0x7e8372eedA9938b8f851abBf436af788E77CE888)
 
 ## How it works
 
@@ -18,24 +35,102 @@ Universal Router swap (exact input)
     undone  ->  whole input on the baseline venue
 ```
 
+## Integration
+
+This section is for routers and wallets. The values are those of the final hook's pool, from `script/live/aggregator_final.json` and `web/src/config.ts`.
+
+### Swap
+
+| Field | Value |
+|---|---|
+| `currency0` | USDC, [`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`](https://etherscan.io/address/0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48) |
+| `currency1` | WETH, [`0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2`](https://etherscan.io/address/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2) |
+| `fee` | 500 |
+| `tickSpacing` | 10 |
+| `hooks` | [`0x7e8372eedA9938b8f851abBf436af788E77CE888`](https://etherscan.io/address/0x7e8372eedA9938b8f851abBf436af788E77CE888) |
+| Pool id | `0xd55495c9d46e77a36fddedd45726fe77fd2000a96b23851d0d2d5b925ffe0554` |
+| Universal Router | [`0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af`](https://etherscan.io/address/0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af) |
+| Permit2 | [`0x000000000022D473030F116dDEE9F6B43aC78BA3`](https://etherscan.io/address/0x000000000022D473030F116dDEE9F6B43aC78BA3) |
+
+The swap is exact input (exact output reverts), sent as `execute(commands, inputs, deadline)` on the Universal Router with the single command `V4_SWAP` (`0x10`) and the actions `SWAP_EXACT_IN_SINGLE`, `SETTLE_ALL`, `TAKE_ALL` (`0x060c0f`), with empty `hookData`. The encoding the Swap page sends is `encodeSwapCalldata` in `web/src/lib/swapEncode.ts`, and `script/Swap.s.sol` does the same from Foundry. The Swap page asks for an ERC-20 approval of the input token to Permit2 and a Permit2 allowance for the Universal Router, and sets `amountOutMinimum` from the better v3 quote less the slippage (50 bps by default). The gas limit is the wallet's own estimate, about 4.3M for this hook because it carries the gas reserve, and only the gas used is paid.
+
+### Quote
+
+A plain `eth_call`, a wallet estimate or Uniswap's V4 Quoter finds stale makers and returns the baseline output, so a router that quotes this pool that way sees Uniswap's price and never the makers'. To see the maker price, a router has to simulate with the state overrides that Titan publishes for the block it is building, which is what the Swap page does. It posts the JSON-RPC method `titan_getPammVenues` to `https://eu.data.titanbuilder.xyz/data` (`swapConfig.titan` in `web/src/config.ts`), keeps the venues of the newest slot and merges their `stateOverride` maps. This is `fetchMakerState` in `web/src/lib/swapQuote.ts`:
+
+```ts
+export async function fetchMakerState(): Promise<MakerState> {
+  const r = await titanCall('titan_getPammVenues')
+  if (r.error || !r.result) throw new Error('Titan endpoint: ' + (r.error ?? 'no result'))
+  const venues = (r.result as { venues: Array<{ slot: number; blockNumber: number; maker: string; stateOverride: Overrides }> }).venues
+  if (!venues.length) throw new Error('Titan endpoint returned no venues')
+  const slot = Math.max(...venues.map((v) => v.slot))
+  const newest = venues.filter((v) => v.slot === slot)
+  return {
+    overrides: mergeOverrides(newest),
+    slot,
+    target: BigInt(Math.max(...newest.map((v) => v.blockNumber))),
+    makers: [...new Set(newest.map((v) => v.maker))].sort(),
+  }
+}
+```
+
+The quote is then the V4 Quoter's `quoteExactInputSingle` for the pool key above, called with `eth_call` on the parent of the block being built (`target - 1`), with the merged overrides as the state override and a block override that sets the number and the timestamp of the block being built. These are the first lines of `ethCall` in the same file, where `makers` is the state returned above:
+
+```ts
+async function ethCall(to: string, data: Hex, tag: string, makers?: MakerState): Promise<QuoteResult> {
+  const params: unknown[] = [{ to, data, gas: '0x' + (30_000_000).toString(16) }, tag]
+  if (makers) params.push(makers.overrides, { number: '0x' + makers.target.toString(16), time: '0x' + (swapConfig.genesis + swapConfig.slotSeconds * makers.slot).toString(16) })
+  const r = await rpcRaw('eth_call', params)
+```
+
+`swapConfig.genesis` is 1606824023 and `swapConfig.slotSeconds` is 12. The RPC has to accept a state override and a block override in `eth_call`; the list the site uses is `config.rpcs` in `web/src/config.ts`. The same call without the overrides is the plain quote, and `quoteAll` runs both next to the two v3 quotes. The quote under Titan's state is a simulation of one builder's expected block: in a block without the makers' updates the swap pays the baseline.
+
+## The bound
+
+A swap's output is at least the baseline quote taken inside the same transaction, before gas. The baseline is the better of the hook's quotes of Uniswap v3 and, for the pairs that have one, a hookless v4 pool, for the whole input. Gas is outside the bound: an attempt uses more gas than a direct Uniswap swap, as Limits says. No invariant test targets the bound. The tests below assert it by comparing the swap's output with what the test itself gets from a direct Uniswap swap of the same input at the same state, and most of the fork tests also assert that the hook's quote equals that output.
+
+`test/AggregatorVaultHook.v3.t.sol`:
+
+- `testFuzz_neverLessThanTheV3Quote`. Fuzz on a local PoolManager with a mock v3 pool and mock makers, over v3's fee, the makers' spread, the size, the direction and whether the makers were read first: the output is at least what v3 pays, and when it is equal the first maker's balances are unchanged.
+
+`test/AggregatorMultiPair.fork.t.sol`:
+
+- `test_fresh_theFreshPathFillsWhereTheMakersBeatTheBetterPoolAndThatPoolFillsWhereTheyDoNot`. Fork with Titan's overrides, for WETH/USDT, USDC/WBTC and USDC/cbBTC, both directions at about $1,000 and $10,000: the output is at least what the better Uniswap pool pays, more when the makers fill, and equal with the dust sales undone when they do not.
+- `test_stale_swapPaysTheBetterOfTheTwoUniswapPoolsAndTheVaultDoesNotMove`. Fork with stale makers: the output equals what the better Uniswap pool pays, and the vault does not move.
+- `test_v4_theFreshPathMustBeatTheBetterOfTheTwo`. Fork, the pairs with a v4 venue: once the v4 pool is moved to pay more than the makers, the attempt is undone and the output equals what the v4 pool pays.
+
+`test/AggregatorVault21.fork.t.sol`:
+
+- `test_stale_swapPaysWhatUniswapV3PaysAndTheVaultDoesNotMove`, `test_stale_universalRouterSwapPaysWhatUniswapV3Pays`. Fork, USDC/WETH with stale makers, through the PoolManager and through the Universal Router: the output equals what a v3 swap pays.
+- `test_fresh_makersBeatUniswapV3_theFreshPathFills`. Fork, USDC/WETH with Titan's overrides: the output is more than what a v3 swap pays.
+- `test_fresh_makersWorseThanUniswapV3_theFrameIsUndoneAndUniswapV3Fills`. Fork, v3 moved to pay more than the makers: the attempt is undone and the output equals what a v3 swap pays.
+
+`test/AggregatorVaultHook.v4.t.sol`:
+
+- `test_venue_theFreshPathMustBeatTheHooklessPoolToo`. Local, mock makers: once the hookless pool pays more than the makers, it fills and no maker is paid.
+
+`test/AggregatorVaultHook.attacks.t.sol`:
+
+- `test_wake_noReadingAfterTheDust_theDustIsUndoneAndUniswapV3Fills`. Local: the dust is sold and no reference forms, the dust sale is undone and the output equals what v3 pays for the whole input.
+
 ## Mainnet
 
-The first tests used vault 2, the same hook without the baseline: it fills from the makers or reverts with `NoFreshPrice`. They were public-mempool swaps of about $1 through the Universal Router. The first seven were sent with a gas limit of 3M, which was my mistake: the block reference needs 3,755,555 gas left to read, so with that limit a swap reverts even when the makers are fresh, and a builder has no reason to place updates for it. At a limit of 6M, 12 swaps were included and 10 filled, each with the El Zorro, Kipseli and Tempest updates directly before it: Titan 2 of 2, Quasar 6 of 6, BuilderNet 2 of 2 and Eureka 0 of 2 (reverted, about 650k gas each). Against v3's mid at the moment of sending, the ten fills have a median of -2.45 bps, in a range of -21.4 to +5.0, and v3 itself charges 5 bps of fee. All of these were public mempool.
+For realistic sizes I sent two swaps of $1,000 and one of $10,000 through the first vault 2.1 pool, one of $10,000 through the final hook's pool, and one of $1,000 through a USDC/cbBTC pool of the final code, with the input borrowed from the PoolManager inside one `unlock` and sold back on Uniswap in the same transaction, reverting unless the first leg paid more than the baseline quote, the hook's quote of Uniswap taken inside the transaction. These five were Titan bundles, not public-mempool swaps, retried each block so that a stale block cost nothing.
 
-| Swap | Block | Builder | Result | Output against v3's mid at sending |
-|---|---|---|---|---|
-| [`0x9028a561…7b3af2`](https://etherscan.io/tx/0x9028a561879a0925cd0aab19f06e0307ac09189b8bef1fc181e4080c237b3af2) | [26,484,691](https://etherscan.io/block/26484691) | Titan | filled | -21.4 bps |
-| [`0x41046401…a300c1`](https://etherscan.io/tx/0x410464017689ffd92850346d2836eea1a005c79ef6540b4bd099ea433ba300c1) | [26,484,692](https://etherscan.io/block/26484692) | Quasar | filled | -2.5 bps |
-| [`0x2a4d977e…8dadd4`](https://etherscan.io/tx/0x2a4d977e3176b631bfe0aef23c7139b8752a29e4689488cbd2723d130e8dadd4) | [26,484,694](https://etherscan.io/block/26484694) | Eureka | reverted, 663,565 gas | none |
-| [`0x8a428099…33920f`](https://etherscan.io/tx/0x8a428099214facf09915256d1b82ce90a24b06a73ff36e07d1ccc881a733920f) | [26,484,695](https://etherscan.io/block/26484695) | BuilderNet | filled | +2.3 bps |
-| [`0x1a708512…b80a3e`](https://etherscan.io/tx/0x1a7085123755c020f7050d5d47570e06498a7ebb7b03dacdd0cf08710bb80a3e) | [26,484,696](https://etherscan.io/block/26484696) | Quasar | filled | -6.3 bps |
-| [`0xf99e905c…a27e45`](https://etherscan.io/tx/0xf99e905c74963eadc4ea0de1711d6a29694c4b0c67d283111f95162a3aa27e45) | [26,484,697](https://etherscan.io/block/26484697) | Quasar | filled | -2.4 bps |
-| [`0xa11504ba…b1d135`](https://etherscan.io/tx/0xa11504ba2b7f5c333b78942c6febb14ab0fee23c4ccad9ed6f284e1fefb1d135) | [26,484,698](https://etherscan.io/block/26484698) | Quasar | filled | -9.7 bps |
-| [`0xd2a346a5…1ea089`](https://etherscan.io/tx/0xd2a346a5af71c8a8c1fc9aef5b9e687530eed8c199951bda30b17fbebb1ea089) | [26,484,699](https://etherscan.io/block/26484699) | Quasar | filled | +5.0 bps |
-| [`0xe574c20b…051272`](https://etherscan.io/tx/0xe574c20b7c3ad68328664c50d3e97cecf50aae2003f78dd9b4e6c91970051272) | [26,484,700](https://etherscan.io/block/26484700) | Eureka | reverted, 648,122 gas | none |
-| [`0x474cd161…4f1dd2`](https://etherscan.io/tx/0x474cd16164c6580705648dcecb14cb2c7b188982403d867bca66b080f04f1dd2) | [26,484,702](https://etherscan.io/block/26484702) | BuilderNet | filled | +2.2 bps |
-| [`0x3cbb16cc…465f8f`](https://etherscan.io/tx/0x3cbb16cc26269f516958af59bc4971cb30c68e8fed12a0338d515c3def465f8f) | [26,488,041](https://etherscan.io/block/26488041) | Titan | filled | -4.8 bps |
-| [`0xfbdcd444…431088`](https://etherscan.io/tx/0xfbdcd4443ec7e1176df43e25c8cd334da1fdf72f1f74f471fb9ff8f2f5431088) | [26,488,042](https://etherscan.io/block/26488042) | Quasar | filled | +0.4 bps |
+| Direction | Size | Transaction | Block, builder | First leg against the baseline quote | Round trip | Gas |
+|---|---|---|---|---|---|---|
+| WETH in | 0.5948 WETH (about $1,000) | [`0xeec6db0d…c9e856`](https://etherscan.io/tx/0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856) | [26,494,103](https://etherscan.io/block/26494103), Titan | +3.53 bps (998.778 against 998.425 USDC) | lost 6.9 bps | 1,681,620 |
+| USDC in | 1,000 USDC | [`0x5c243f2d…b6e115`](https://etherscan.io/tx/0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115) | [26,494,104](https://etherscan.io/block/26494104), Titan | +5.63 bps (0.595721 against 0.595385 WETH) | lost 4.8 bps | 1,674,778 |
+| USDC in | 10,000 USDC | [`0x74c10cc3…f6bd42`](https://etherscan.io/tx/0x74c10cc39f6749915e0d79e451b960e97c977dec57b76935d409952d3af6bd42) | [26,495,331](https://etherscan.io/block/26495331), Titan | +9.48 bps (5.933831 against 5.928212 WETH) | lost 5.2 bps | 1,821,852 |
+| WETH in, final hook | 5.8803 WETH (about $10,000) | [`0xac633a64…9085eb`](https://etherscan.io/tx/0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb) | [26,502,249](https://etherscan.io/block/26502249), Titan | +8.35 bps (9,974.996 against 9,966.677 USDC) | lost 5.3 bps | 1,939,571 |
+| cbBTC in, USDC/cbBTC pool | 0.01685828 cbBTC (about $1,000) | [`0x1c398e40…285209`](https://etherscan.io/tx/0x1c398e40ef621fd93d9466cebe92f4e0a1df1160bf8d932f445ec6f521285209) | [26,516,735](https://etherscan.io/block/26516735), Titan | +40.15 bps (1,000.674 against 996.673 USDC) | lost 32.0 bps | 2,399,059 |
+
+The final hook, this repository's code with the production gate, was deployed at block [26,501,767](https://etherscan.io/block/26501767). Its first swap sold 0.0006 WETH from the public mempool with the gas limit returned by `eth_estimateGas` (4,333,636). The gate sent it to v3, and it paid exactly the v3 quote taken inside the transaction, 1.020468 USDC, with 300,832 gas: [`0x218c122f…3bab94`](https://etherscan.io/tx/0x218c122fa93a529303f021d5f7db6979789821bce07095dcef9df1f2813bab94), block [26,501,773](https://etherscan.io/block/26501773), Titan. The $10,000 swap through it, the fourth row of the table above, filled through the makers: four maker updates sit at positions 66 to 69 of the block, directly before the swap at 70, and at the parent block v3 0.05% was again the best of Uniswap's three pools for that input (v3 0.01% paid 9,955.080 USDC and v4's hookless pool 9,941.692), so the makers' path beat the best Uniswap price by 8.35 bps, about $8.32.
+
+The USDC/cbBTC pool runs the final hook's code with three makers, Fermi, Kipseli and Metric, and takes as baseline the better of Uniswap's v3 0.3% pool and its hookless v4 0.3% pool. Its $1,000 swap sold cbBTC and filled through Kipseli: updates of the three makers sit at positions 28 to 31 of the block, directly before the swap at 32, and at the parent block the hookless v4 pool was Uniswap's best for that input (v3 0.3% paid 988.258 USDC and v3 0.05% 686.876), so the makers' path beat the best Uniswap price by 40.15 bps, about $4.00. The bundle was offered in about 920 blocks before one included it, and a fork check at block 26,515,895 found the makers' path below the v4 pool, so I read the wait as the makers not beating Uniswap in most of those blocks (inferred).
+
+In the $10,000 swap through the first hook, the third row, the updates of four makers sit at positions 14 to 17 of the block, directly before the swap at 18. At the parent block, v3 0.05% was the best of Uniswap's three pools for that input (v3 0.01% paid 5.924251 WETH and v4's hookless pool 5.912702), so the makers' path beat the best Uniswap price by 9.48 bps, about $9.47 at 1,684.70 USD/ETH. At that block's gas price of 0.097 gwei, the attempt's extra gas over a direct v3 swap, about 1.5M, cost about $0.25 (inferred from the measured gas).
 
 Vault 2.1 was tested with six public-mempool swaps of 1 USDC and 0.0006 WETH in alternation, each with the gas limit that a public node returns from `eth_estimateGas`. All six paid at least the v3 quote taken inside the same transaction, none reverted, and four went through the makers, with their updates directly before the swap.
 
@@ -48,21 +143,7 @@ Vault 2.1 was tested with six public-mempool swaps of 1 USDC and 0.0006 WETH in 
 | [`0xa303c5e4…4a9a43`](https://etherscan.io/tx/0xa303c5e41641e3f7e69da4907bf72c8f1a4c10be00c82bdd835f7721484a9a43) | [26,493,915](https://etherscan.io/block/26493915) | Titan | makers | +7.15 bps | 1,596,424 | 6,450,516 |
 | [`0x7ccd4843…80570b`](https://etherscan.io/tx/0x7ccd484360091e22ff1cfd4e73250ace9315d99eb3f7805ea4913d16a580570b) | [26,493,916](https://etherscan.io/block/26493916) | Quasar | makers | +0.50 bps | 1,562,559 | 6,489,646 |
 
-The two swaps that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second. A $1 swap uses more gas than it gains, so this table shows the mechanism and no economic result. For realistic sizes I sent two swaps of $1,000 and one of $10,000 through the first vault 2.1 pool, one of $10,000 through the final hook's pool, and one of $1,000 through a USDC/cbBTC pool of the final code, with the input borrowed from the PoolManager inside one `unlock` and sold back on Uniswap in the same transaction, reverting unless the first leg paid more than the baseline quote, the hook's quote of Uniswap taken inside the transaction. These five were Titan bundles, not public-mempool swaps, retried each block so that a stale block cost nothing.
-
-| Direction | Size | Transaction | Block, builder | First leg against the baseline quote | Round trip | Gas |
-|---|---|---|---|---|---|---|
-| WETH in | 0.5948 WETH (about $1,000) | [`0xeec6db0d…c9e856`](https://etherscan.io/tx/0xeec6db0dd4879d90747cc3d955d0fe8365c2c1bc42774ab792ece78e5cc9e856) | [26,494,103](https://etherscan.io/block/26494103), Titan | +3.53 bps (998.778 against 998.425 USDC) | lost 6.9 bps | 1,681,620 |
-| USDC in | 1,000 USDC | [`0x5c243f2d…b6e115`](https://etherscan.io/tx/0x5c243f2dd21c4abba613e579cec6309e7ced21dbe08a16cfdf7b60b4bdb6e115) | [26,494,104](https://etherscan.io/block/26494104), Titan | +5.63 bps (0.595721 against 0.595385 WETH) | lost 4.8 bps | 1,674,778 |
-| USDC in | 10,000 USDC | [`0x74c10cc3…f6bd42`](https://etherscan.io/tx/0x74c10cc39f6749915e0d79e451b960e97c977dec57b76935d409952d3af6bd42) | [26,495,331](https://etherscan.io/block/26495331), Titan | +9.48 bps (5.933831 against 5.928212 WETH) | lost 5.2 bps | 1,821,852 |
-| WETH in, final hook | 5.8803 WETH (about $10,000) | [`0xac633a64…9085eb`](https://etherscan.io/tx/0xac633a64552aec02fc3983e7d23ac15861d6f1d339a88a21b8fa7f16c89085eb) | [26,502,249](https://etherscan.io/block/26502249), Titan | +8.35 bps (9,974.996 against 9,966.677 USDC) | lost 5.3 bps | 1,939,571 |
-| cbBTC in, USDC/cbBTC pool | 0.01685828 cbBTC (about $1,000) | [`0x1c398e40…285209`](https://etherscan.io/tx/0x1c398e40ef621fd93d9466cebe92f4e0a1df1160bf8d932f445ec6f521285209) | [26,516,735](https://etherscan.io/block/26516735), Titan | +40.15 bps (1,000.674 against 996.673 USDC) | lost 32.0 bps | 2,399,059 |
-
-In the $10,000 swap, the updates of four makers sit at positions 14 to 17 of the block, directly before the swap at 18. At the parent block, v3 0.05% was the best of Uniswap's three pools for that input (v3 0.01% paid 5.924251 WETH and v4's hookless pool 5.912702), so the makers' path beat the best Uniswap price by 9.48 bps, about $9.47 at 1,684.70 USD/ETH. At that block's gas price of 0.097 gwei, the attempt's extra gas over a direct v3 swap, about 1.5M, cost about $0.25 (inferred from the measured gas).
-
-The final hook, this repository's code with the production gate, was deployed at block [26,501,767](https://etherscan.io/block/26501767). Its first swap sold 0.0006 WETH from the public mempool with the gas limit returned by `eth_estimateGas` (4,333,636). The gate sent it to v3, and it paid exactly the v3 quote taken inside the transaction, 1.020468 USDC, with 300,832 gas: [`0x218c122f…3bab94`](https://etherscan.io/tx/0x218c122fa93a529303f021d5f7db6979789821bce07095dcef9df1f2813bab94), block [26,501,773](https://etherscan.io/block/26501773), Titan. The $10,000 swap through it, the last row of the table above, filled through the makers: four maker updates sit at positions 66 to 69 of the block, directly before the swap at 70, and at the parent block v3 0.05% was again the best of Uniswap's three pools for that input (v3 0.01% paid 9,955.080 USDC and v4's hookless pool 9,941.692), so the makers' path beat the best Uniswap price by 8.35 bps, about $8.32.
-
-The USDC/cbBTC pool runs the final hook's code with three makers, Fermi, Kipseli and Metric, and takes as baseline the better of Uniswap's v3 0.3% pool and its hookless v4 0.3% pool. Its $1,000 swap sold cbBTC and filled through Kipseli: updates of the three makers sit at positions 28 to 31 of the block, directly before the swap at 32, and at the parent block the hookless v4 pool was Uniswap's best for that input (v3 0.3% paid 988.258 USDC and v3 0.05% 686.876), so the makers' path beat the best Uniswap price by 40.15 bps, about $4.00. The bundle was offered in about 920 blocks before one included it, and a fork check at block 26,515,895 found the makers' path below the v4 pool, so I read the wait as the makers not beating Uniswap in most of those blocks (inferred).
+The two swaps that took v3 are the fallback at work: the builder placed two updates seven positions earlier in the first, and none in the second. A $1 swap uses more gas than it gains, so this table shows the mechanism and no economic result.
 
 ## Scorecard
 
@@ -105,6 +186,23 @@ The makers' prices arrive only from cooperating builders. The three that placed 
 ## History
 
 Vault 1 was a curated vault, routable by aggregators, which held a concentrated position and rebalanced on the makers' reference. In 31 hours it received 72 external swaps, $72.40 in total, and its liquidity providers ended 0.455 USDC below v3 (0.63% of the volume, 0.420 of it in Titan blocks), which I read as arbitrage against the makers' fresher price; the pool held about $40, so the amounts are cents and the sign is what was measured. Vault 2 replaced the curator's signed intents with a permissionless recentre and a swap path that fills from the makers, and it reverted without fresh makers, so no simulation could produce an output or a gas figure. Vault 2.1 adds the baseline, the gate, the undone self-call and the fallback, so a simulation returns what Uniswap pays and a swap gets at least the baseline quote of its own transaction, before gas.
+
+The first tests used vault 2, the same hook without the baseline: it fills from the makers or reverts with `NoFreshPrice`. They were public-mempool swaps of about $1 through the Universal Router. The first seven were sent with a gas limit of 3M, which was my mistake: the block reference needs 3,755,555 gas left to read, so with that limit a swap reverts even when the makers are fresh, and a builder has no reason to place updates for it. At a limit of 6M, 12 swaps were included and 10 filled, each with the El Zorro, Kipseli and Tempest updates directly before it: Titan 2 of 2, Quasar 6 of 6, BuilderNet 2 of 2 and Eureka 0 of 2 (reverted, about 650k gas each). Against v3's mid at the moment of sending, the ten fills have a median of -2.45 bps, in a range of -21.4 to +5.0, and v3 itself charges 5 bps of fee. All of these were public mempool.
+
+| Swap | Block | Builder | Result | Output against v3's mid at sending |
+|---|---|---|---|---|
+| [`0x9028a561…7b3af2`](https://etherscan.io/tx/0x9028a561879a0925cd0aab19f06e0307ac09189b8bef1fc181e4080c237b3af2) | [26,484,691](https://etherscan.io/block/26484691) | Titan | filled | -21.4 bps |
+| [`0x41046401…a300c1`](https://etherscan.io/tx/0x410464017689ffd92850346d2836eea1a005c79ef6540b4bd099ea433ba300c1) | [26,484,692](https://etherscan.io/block/26484692) | Quasar | filled | -2.5 bps |
+| [`0x2a4d977e…8dadd4`](https://etherscan.io/tx/0x2a4d977e3176b631bfe0aef23c7139b8752a29e4689488cbd2723d130e8dadd4) | [26,484,694](https://etherscan.io/block/26484694) | Eureka | reverted, 663,565 gas | none |
+| [`0x8a428099…33920f`](https://etherscan.io/tx/0x8a428099214facf09915256d1b82ce90a24b06a73ff36e07d1ccc881a733920f) | [26,484,695](https://etherscan.io/block/26484695) | BuilderNet | filled | +2.3 bps |
+| [`0x1a708512…b80a3e`](https://etherscan.io/tx/0x1a7085123755c020f7050d5d47570e06498a7ebb7b03dacdd0cf08710bb80a3e) | [26,484,696](https://etherscan.io/block/26484696) | Quasar | filled | -6.3 bps |
+| [`0xf99e905c…a27e45`](https://etherscan.io/tx/0xf99e905c74963eadc4ea0de1711d6a29694c4b0c67d283111f95162a3aa27e45) | [26,484,697](https://etherscan.io/block/26484697) | Quasar | filled | -2.4 bps |
+| [`0xa11504ba…b1d135`](https://etherscan.io/tx/0xa11504ba2b7f5c333b78942c6febb14ab0fee23c4ccad9ed6f284e1fefb1d135) | [26,484,698](https://etherscan.io/block/26484698) | Quasar | filled | -9.7 bps |
+| [`0xd2a346a5…1ea089`](https://etherscan.io/tx/0xd2a346a5af71c8a8c1fc9aef5b9e687530eed8c199951bda30b17fbebb1ea089) | [26,484,699](https://etherscan.io/block/26484699) | Quasar | filled | +5.0 bps |
+| [`0xe574c20b…051272`](https://etherscan.io/tx/0xe574c20b7c3ad68328664c50d3e97cecf50aae2003f78dd9b4e6c91970051272) | [26,484,700](https://etherscan.io/block/26484700) | Eureka | reverted, 648,122 gas | none |
+| [`0x474cd161…4f1dd2`](https://etherscan.io/tx/0x474cd16164c6580705648dcecb14cb2c7b188982403d867bca66b080f04f1dd2) | [26,484,702](https://etherscan.io/block/26484702) | BuilderNet | filled | +2.2 bps |
+| [`0x3cbb16cc…465f8f`](https://etherscan.io/tx/0x3cbb16cc26269f516958af59bc4971cb30c68e8fed12a0338d515c3def465f8f) | [26,488,041](https://etherscan.io/block/26488041) | Titan | filled | -4.8 bps |
+| [`0xfbdcd444…431088`](https://etherscan.io/tx/0xfbdcd4443ec7e1176df43e25c8cd334da1fdf72f1f74f471fb9ff8f2f5431088) | [26,488,042](https://etherscan.io/block/26488042) | Quasar | filled | +0.4 bps |
 
 ## Partners
 
