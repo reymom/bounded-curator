@@ -179,7 +179,11 @@ export function SwapPage() {
   const fresh = quotes?.fresh.out ?? null
   const plain = quotes?.plain.out ?? null
   const gainUsd = fresh !== null && bestV3 !== null ? usdOfOut(fresh - bestV3) : null
-  const gasUsd = gas.state === 'ok' && baseFee !== null && ethUsd !== null ? (Number(gas.gas * baseFee) / 1e18) * ethUsd : null
+  // The wallet's limit carries the hook's gas reserve; what a swap uses is far less, so the net uses the gas measured on
+  // mainnet: a maker fill through the final hook used 1,939,571, and a swap the gate sent to v3 used 300,832.
+  const makersPay = fresh !== null && bestV3 !== null && fresh > bestV3
+  const gasUsed = makersPay ? 1_939_571n : 300_832n
+  const gasUsd = gas.state === 'ok' && baseFee !== null && ethUsd !== null ? (Number(gasUsed * baseFee) / 1e18) * ethUsd : null
   const netUsd = gainUsd !== null && gasUsd !== null ? gainUsd - gasUsd : null
 
   // --- allowances / readiness --------------------------------------------------------------------------
@@ -360,7 +364,7 @@ export function SwapPage() {
                 <div className="subcard p-3">
                   <div className="label mb-1">Gas estimate</div>
                   <div className="mono text-[15px]">{gas.state === 'ok' ? fmt(Number(gas.gas), 0) : '-'}</div>
-                  <div className="note">{gas.state === 'ok' ? (gasUsd !== null ? money(gasUsd) + ' at the base fee' : '') : gas.state === 'busy' ? 'estimating' : gas.state === 'fail' ? 'estimate failed' : 'connect a wallet and approve'}</div>
+                  <div className="note">{gas.state === 'ok' ? 'wallet limit; about ' + (makersPay ? '1.9M' : '0.3M') + ' used' + (gasUsd !== null ? ', ' + money(gasUsd) + ' at the base fee' : '') : gas.state === 'busy' ? 'estimating' : gas.state === 'fail' ? 'estimate failed' : 'connect a wallet and approve'}</div>
                 </div>
               </div>
             )}
@@ -387,7 +391,7 @@ export function SwapPage() {
               <div className="mt-3 grid gap-1">
                 <div className="limit"><span>Net of gas, against the best v3 quote</span><b className={netUsd !== null ? (netUsd >= 0 ? 'c-lime' : 'c-red') : ''}>{netUsd !== null ? usdSgn(netUsd) : '-'}</b></div>
                 <div className="note">
-                  The net subtracts only this swap’s gas, and a v3 swap has its own gas, which is not counted. On mainnet a maker fill used 1.56M to 2.40M gas. The maker price
+                  The net subtracts the gas this swap uses, as measured on mainnet: about 1.9M through the makers and 0.3M when the gate sends it to v3 (a v3 swap’s own gas is not counted). The wallet’s limit is higher because of the hook’s gas reserve, and only the gas used is paid. The maker price
                   exists only in blocks where the updates land; in other blocks the output is the v3 price.
                 </div>
               </div>
