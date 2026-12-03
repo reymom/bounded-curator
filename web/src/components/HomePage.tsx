@@ -4,7 +4,7 @@ import { LiveStrip } from './LiveStrip'
 import { Reveal, SectionHead } from './ui'
 
 const STEPS: Array<[string, string]> = [
-  ['Quote', 'In beforeSwap the hook quotes the whole input on Uniswap v3 0.05% and on a hookless v4 pool. The better quote is the baseline.'],
+  ['Quote', 'In beforeSwap the hook quotes the whole input on Uniswap v3 and, where the pair has one, on a hookless v4 pool. The better quote is the baseline: v3 0.05% for this USDC/WETH pool.'],
   ['Dust sale', 'The hook sells a small amount to each maker. Titan, Quasar and BuilderNet place the makers’ price updates directly in front of a trade with those makers.'],
   ['Fill', 'If the makers pay more than the baseline, the swap fills through them, less 1 bp. Otherwise the attempt is undone and the whole input goes to Uniswap’s price.'],
 ]

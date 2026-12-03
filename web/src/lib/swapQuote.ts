@@ -50,28 +50,47 @@ export async function fetchMakerState(): Promise<MakerState> {
   if (r.error || !r.result) throw new Error('Titan endpoint: ' + (r.error ?? 'no result'))
   const venues = (r.result as { venues: Array<{ slot: number; blockNumber: number; maker: string; stateOverride: Overrides }> }).venues
   if (!venues.length) throw new Error('Titan endpoint returned no venues')
+  // Every venue's latest entry is what the builder would place, also for a maker that has not published in the newest
+  // slot, so all entries are merged, older slots first so that a newer entry wins. The scorecard's fixtures do the same.
   const slot = Math.max(...venues.map((v) => v.slot))
   const newest = venues.filter((v) => v.slot === slot)
+  const ordered = [...venues].sort((x, y) => x.slot - y.slot)
   return {
-    overrides: mergeOverrides(newest),
+    overrides: mergeOverrides(ordered),
     slot,
     target: BigInt(Math.max(...newest.map((v) => v.blockNumber))),
-    makers: [...new Set(newest.map((v) => v.maker))].sort(),
+    makers: [...new Set(venues.map((v) => v.maker))].sort(),
   }
 }
 
-export type QuoteResult = { out: bigint | null; error?: string }
+export type QuoteResult = { out: bigint | null; error?: string; gasPrice?: bigint }
 
-async function ethCall(to: string, data: Hex, tag: string, makers?: MakerState): Promise<QuoteResult> {
-  const params: unknown[] = [{ to, data, gas: '0x' + (30_000_000).toString(16) }, tag]
-  if (makers) params.push(makers.overrides, { number: '0x' + makers.target.toString(16), time: '0x' + (swapConfig.genesis + swapConfig.slotSeconds * makers.slot).toString(16) })
+// The hook's gate reads tx.gasprice, and an eth_call without a gas price runs at zero, where the gate opens for any size.
+// So the v4 quotes are simulated at the gas price the swap would pay, from an account given the balance that needs.
+const SIM_FROM = '0x1111111111111111111111111111111111111111'
+const SIM_BALANCE = '0x' + (10n ** 20n).toString(16)
+export const simGasPrice = (baseFee: bigint): bigint => (baseFee * 9n) / 8n + 100_000_000n // next block's ceiling plus a 0.1 gwei tip
+
+async function ethCall(to: string, data: Hex, tag: string, makers?: MakerState, gasPrice?: bigint): Promise<QuoteResult> {
+  const call: Record<string, string> = { to, data, gas: '0x' + (30_000_000).toString(16) }
+  const state: Overrides = { ...(makers?.overrides ?? {}) }
+  if (gasPrice !== undefined) {
+    call.from = SIM_FROM
+    call.gasPrice = '0x' + gasPrice.toString(16)
+    state[SIM_FROM] = { balance: SIM_BALANCE }
+  }
+  const params: unknown[] = [call, tag]
+  if (makers || gasPrice !== undefined) params.push(state)
+  if (makers) params.push({ number: '0x' + makers.target.toString(16), time: '0x' + (swapConfig.genesis + swapConfig.slotSeconds * makers.slot).toString(16) })
   const r = await rpcRaw('eth_call', params)
   if (r.error || typeof r.result !== 'string' || r.result.length < 66) {
+    // An endpoint that refuses the gas price or the balance override still gets a quote, at gas price zero.
+    if (gasPrice !== undefined) return ethCall(to, data, tag, makers)
     const msg = r.error?.message ?? 'empty result'
     return { out: null, error: msg }
   }
   const [out] = decodeAbiParameters([{ type: 'uint256' }], ('0x' + r.result.slice(2, 66)) as Hex)
-  return { out }
+  return { out, gasPrice }
 }
 
 export type Quotes = {
@@ -99,14 +118,18 @@ export async function quoteAll(opts: { hook: Address; zeroForOne: boolean; amoun
   // The makers' state is for the block being built; simulate on its parent (or on the head when that is not yet known).
   const tag = state && head >= state.target - 1n ? '0x' + (state.target - 1n).toString(16) : 'latest'
 
+  const blk = await rpcRaw('eth_getBlockByNumber', [tag, false])
+  const bf = (blk.result as { baseFeePerGas?: string } | null)?.baseFeePerGas
+  const gasPrice = bf ? simGasPrice(BigInt(bf)) : undefined
+
   const v3Data = (fee: number) => encodeFunctionData({ abi: v3QuoterAbi, functionName: 'quoteExactInputSingle', args: [{ tokenIn: tin, tokenOut: tout, amountIn, fee, sqrtPriceLimitX96: 0n }] })
   const v4Data = encodeFunctionData({ abi: v4QuoterAbi, functionName: 'quoteExactInputSingle', args: [{ poolKey: poolKeyFor(hook), zeroForOne, exactAmount: amountIn, hookData: '0x' }] })
 
   const [v3, v3Low, plain, fresh] = await Promise.all([
     ethCall(swapConfig.v3Quoter, v3Data(swapConfig.v3Fees[0]), tag),
     ethCall(swapConfig.v3Quoter, v3Data(swapConfig.v3Fees[1]), tag),
-    ethCall(swapConfig.v4Quoter, v4Data, tag),
-    state ? ethCall(swapConfig.v4Quoter, v4Data, tag, state) : Promise.resolve<QuoteResult>({ out: null, error: makersError }),
+    ethCall(swapConfig.v4Quoter, v4Data, tag, undefined, gasPrice),
+    state ? ethCall(swapConfig.v4Quoter, v4Data, tag, state, gasPrice) : Promise.resolve<QuoteResult>({ out: null, error: makersError }),
   ])
   return { head, target: state?.target ?? null, makers: state?.makers ?? [], v3, v3Low, plain, fresh, makersError, state }
 }
