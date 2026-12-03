@@ -17,8 +17,8 @@ UHI11 Hookathon, project HK-UHI11-1277.
 
 Links:
 
-- [Site](SITE_URL)
-- [Video](VIDEO_URL)
+- [Site](https://reymom.github.io/bounded-curator/)
+- [Video](https://youtu.be/5jz--GHshL8)
 - [The final hook on Etherscan](https://etherscan.io/address/0x7e8372eedA9938b8f851abBf436af788E77CE888)
 
 ## How it works
