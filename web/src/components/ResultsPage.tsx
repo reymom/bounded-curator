@@ -131,8 +131,8 @@ export function ResultsPage() {
             <p className="mut mt-2 max-w-3xl text-[13px]">
               Blocks {fmtInt(data.firstBlock)} to {fmtInt(data.lastBlock)}, ETH {fmtInt(Math.round(data.ethUsd[0]))} to {fmtInt(Math.round(data.ethUsd[1]))} USD,
               base fee {fmt(data.baseFeeGwei[0], 2)} to {fmt(data.baseFeeGwei[1], 2)} gwei, {fmtInt(data.rows)} swaps, {data.reverted} reverted. Each swap ran through the
-              hook and through Uniswap v3 0.05%, v3 0.01% and v4’s hookless native ETH/USDC pool. The states were taken every few minutes over one window, so they
-              are not independent draws of a market. The difference is in bps of the best alternative’s gross output, and the best alternative is chosen after gas.
+              first deployed vault 2.1 hook, with the production gas gate applied afterwards, and through Uniswap v3 0.05%, v3 0.01% and v4’s hookless native
+              ETH/USDC pool. The states were taken every few minutes over several days, so they are not independent draws of a market. The difference is in bps of the best alternative’s gross output, and the best alternative is chosen after gas.
               A fork run does not test whether a builder places the makers’ updates in front of a swap.
             </p>
 
