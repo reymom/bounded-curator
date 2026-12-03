@@ -123,11 +123,11 @@ def main():
     )
     span = ""
     if times:
-        span = f", {time.strftime('%Y-%m-%d %H:%M', time.gmtime(min(times)))} to {time.strftime('%H:%M', time.gmtime(max(times)))} UTC"
+        span = f", {time.strftime('%Y-%m-%d %H:%M', time.gmtime(min(times)))} to {time.strftime('%Y-%m-%d %H:%M', time.gmtime(max(times)))} UTC"
     w(
         f"Sample: {len(blocks)} states (blocks {blocks[0]} to {blocks[-1]}{span}); ETH {min(prices):.0f} to {max(prices):.0f} USD, "
         f"base fee {min(fees):.2f} to {max(fees):.2f} gwei {TAG}. States are not independent draws of a market: "
-        "they are taken every few minutes over a short window, so the share and the percentiles carry that window's conditions.\n"
+        "they are taken every few minutes, every ten minutes after the first night, so the share and the percentiles carry those days' conditions.\n"
     )
     if len(blocks) < 30:
         w(f"Only {len(blocks)} states: this is a proof of the pipeline, and its percentiles are not an estimate of a distribution.\n")
