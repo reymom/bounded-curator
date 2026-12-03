@@ -387,7 +387,7 @@ export function SwapPage() {
               <div className="mt-3 grid gap-1">
                 <div className="limit"><span>Net of gas, against the best v3 quote</span><b className={netUsd !== null ? (netUsd >= 0 ? 'c-lime' : 'c-red') : ''}>{netUsd !== null ? usdSgn(netUsd) : '-'}</b></div>
                 <div className="note">
-                  The net subtracts only this swap’s gas, and a v3 swap has its own gas, which is not counted. On mainnet a maker fill used 1.56M to 1.68M gas. The maker price
+                  The net subtracts only this swap’s gas, and a v3 swap has its own gas, which is not counted. On mainnet a maker fill used 1.56M to 2.40M gas. The maker price
                   exists only in blocks where the updates land; in other blocks the output is the v3 price.
                 </div>
               </div>

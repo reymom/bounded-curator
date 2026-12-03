@@ -27,6 +27,12 @@ const DIR_LABEL = { usdc_in: 'USDC in, WETH out', weth_in: 'WETH in, USDC out' }
 const sgn = (v: number, d = 2) => (v >= 0 ? '+' : '−') + fmt(Math.abs(v), d)
 const tone = (v: number) => (v >= 0 ? 'c-lime' : 'c-red')
 
+// the states beyond the axis, named after the median: they sit at its edge
+const outside = (g: Group, lo: number, hi: number): string => {
+  const below = g.perState.filter((p) => p[1] < lo).length, above = g.perState.filter((p) => p[1] > hi).length
+  return (below ? ` · ${below} below −${-lo}` : '') + (above ? ` · ${above} above ${hi}` : '')
+}
+
 function Strip({ g, lo, hi }: { g: Group; lo: number; hi: number }) {
   const W = 640, H = 44, padL = 8, padR = 8
   const x = (v: number) => padL + ((v - lo) / (hi - lo)) * (W - padL - padR)
@@ -107,9 +113,10 @@ export function ResultsPage() {
     fetch('./data/scorecard.json').then((r) => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status)))).then(setData, (e) => console.debug('scorecard', e))
   }, [])
 
-  const all = data?.groups.flatMap((g) => g.perState.map((p) => p[1])) ?? []
-  const lo = Math.floor(Math.min(-10, ...all) / 10) * 10
-  const hi = Math.ceil(Math.max(10, ...all) / 10) * 10
+  // A fixed window: nearly every state falls inside ±30 bps, and a few high-gas states (down to about −1,100 bps at $1,000)
+  // would otherwise stretch the axis until its labels overlap. Those sit at the edge, with their count.
+  const lo = -30
+  const hi = 30
 
   return (
     <section className="mt-8">
@@ -142,7 +149,7 @@ export function ResultsPage() {
                 <span className="label">one dot per state</span>
               </div>
               <div className="note mb-3">
-                Black line: zero. Amber line: median. Filled dot: the maker path filled in that state. Hollow dot: the hook paid Uniswap v3’s price. Dots are clipped to the axis.
+                Black line: zero. Amber line: median. Filled dot: the maker path filled in that state. Hollow dot: the hook paid Uniswap v3’s price. Dots beyond ±30 bps sit at the edge, and their count follows the median.
               </div>
               <div className="grid gap-x-8 gap-y-1 md:grid-cols-2">
                 {(['usdc_in', 'weth_in'] as const).map((d) => (
@@ -150,7 +157,7 @@ export function ResultsPage() {
                     <div className="label mb-2 mt-2">{DIR_LABEL[d]}</div>
                     {data.groups.filter((g) => g.dir === d).map((g) => (
                       <div key={g.usd} className="mb-2">
-                        <div className="flex justify-between text-[12px] mono"><span>{money(g.usd, 0)}</span><span className={tone(g.after.base.median)}>median {sgn(g.after.base.median)} · wins {Math.round(g.after.base.win * 100)}%</span></div>
+                        <div className="flex flex-wrap justify-between gap-x-3 text-[12px] mono"><span>{money(g.usd, 0)}</span><span className={tone(g.after.base.median)}>median {sgn(g.after.base.median)} · wins {Math.round(g.after.base.win * 100)}%{outside(g, lo, hi)}</span></div>
                         <Strip g={g} lo={lo} hi={hi} />
                       </div>
                     ))}
